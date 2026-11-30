@@ -40,12 +40,26 @@ function dummy(i, slug) {
       licenseExpiry: `2027-${m}-28`,
       agreementDate: `2026-${m}-15`,
       agreementExpiry: `2027-${m}-14`,
-      spoc: {
-         name: SPOCS[i],
-         email: `spoc.${slug}@example.com`,
-         phone: `+91 90000 0${String(i + 1).padStart(4, "0")}`,
-         designation: "Account Manager",
-      },
+      spocs: [
+         {
+            name: SPOCS[i],
+            designation: "Account Manager",
+            email: `spoc1.${slug}@example.com`,
+            phone: `+91 90000 0${String(i + 1).padStart(4, "0")}`,
+         },
+         {
+            name: "Ravi Menon",
+            designation: "Recruitment Head",
+            email: `spoc2.${slug}@example.com`,
+            phone: `+91 91000 0${String(i + 1).padStart(4, "0")}`,
+         },
+         {
+            name: "Anita Joshi",
+            designation: "Director",
+            email: `spoc3.${slug}@example.com`,
+            phone: `+91 92000 0${String(i + 1).padStart(4, "0")}`,
+         },
+      ],
    };
 }
 

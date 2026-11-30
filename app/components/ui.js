@@ -6,6 +6,11 @@ export const STATUS_STYLES = {
    Joined: "bg-emerald-50 text-emerald-700 ring-emerald-200",
    Rejected: "bg-rose-50 text-rose-700 ring-rose-200",
    Open: "bg-emerald-50 text-emerald-700 ring-emerald-200",
+   Invited: "bg-amber-50 text-amber-700 ring-amber-200",
+   Accepted: "bg-emerald-50 text-emerald-700 ring-emerald-200",
+   Approved: "bg-emerald-50 text-emerald-700 ring-emerald-200",
+   Denied: "bg-rose-50 text-rose-700 ring-rose-200",
+   Overdue: "bg-rose-50 text-rose-700 ring-rose-200",
 };
 
 export const BAR_COLORS = {

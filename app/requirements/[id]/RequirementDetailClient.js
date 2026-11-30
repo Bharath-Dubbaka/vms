@@ -10,6 +10,7 @@ import {
    collection,
    addDoc,
    setDoc,
+   updateDoc,
    doc,
    getDoc,
    serverTimestamp,
@@ -54,6 +55,62 @@ export default function RequirementDetail({ params }) {
    useEffect(() => {
       if (profile) loadReq();
    }, [profile, id]);
+
+   const [myAssign, setMyAssign] = useState(null);
+   const [guide, setGuide] = useState("");
+   const [reason, setReason] = useState("");
+   const [denying, setDenying] = useState(false);
+   const [gMsg, setGMsg] = useState("");
+
+   async function loadExtra() {
+      let accepted = profile.role === "staffing";
+      if (profile.role === "agency") {
+         const a = await getDoc(
+            doc(db, "requirements", id, "assignments", profile.companyId),
+         );
+         const data = a.exists() ? a.data() : null;
+         setMyAssign(data);
+         accepted = data?.status === "Accepted";
+      }
+      if (accepted) {
+         const g = await getDoc(
+            doc(db, "requirements", id, "private", "guidelines"),
+         );
+         setGuide(g.exists() ? g.data().doDonts || "" : "");
+      } else {
+         setGuide("");
+      }
+   }
+   useEffect(() => {
+      if (profile) loadExtra();
+   }, [profile, id]);
+
+   async function respond(accept) {
+      if (!accept && !reason.trim()) {
+         setGMsg("Please enter a reason for declining.");
+         return;
+      }
+      await updateDoc(
+         doc(db, "requirements", id, "assignments", profile.companyId),
+         {
+            status: accept ? "Accepted" : "Denied",
+            respondedAt: serverTimestamp(),
+            denyReason: accept ? "" : reason.trim(),
+         },
+      );
+      setDenying(false);
+      setReason("");
+      setGMsg("");
+      loadExtra();
+   }
+
+   async function saveGuide() {
+      await setDoc(doc(db, "requirements", id, "private", "guidelines"), {
+         doDonts: guide,
+         updatedAt: serverTimestamp(),
+      });
+      setGMsg("Saved ✓");
+   }
 
    async function addCandidate(e) {
       e.preventDefault();
@@ -122,7 +179,8 @@ export default function RequirementDetail({ params }) {
    ).length;
    const closed =
       !!req.closingDate && new Date(req.closingDate + "T23:59:59") < new Date();
-   const blocked = isAgency && (used >= slots || closed);
+   const notAccepted = isAgency && myAssign?.status !== "Accepted";
+   const blocked = isAgency && (notAccepted || used >= slots || closed);
 
    const stats = [
       ["Openings", req.openings],
@@ -153,11 +211,13 @@ export default function RequirementDetail({ params }) {
                >
                   {show
                      ? "Cancel"
-                     : blocked
-                       ? closed
-                          ? "Closed"
-                          : "Slots full"
-                       : "+ Submit candidate"}
+                     : notAccepted
+                       ? "Accept invitation first"
+                       : closed
+                         ? "Closed"
+                         : blocked
+                           ? "Slots full"
+                           : "+ Submit candidate"}
                </button>
             </>
          }
@@ -207,6 +267,103 @@ export default function RequirementDetail({ params }) {
                   {req.description || "No description provided."}
                </p>
             </div>
+         </Card>
+
+         {isAgency && myAssign?.status === "Invited" && (
+            <Card className="space-y-3 border-amber-300 bg-amber-50 p-5">
+               <h2 className="font-semibold">
+                  You have been invited to this requirement
+               </h2>
+               <p className="text-sm text-slate-700">
+                  Respond by{" "}
+                  <b>{myAssign.responseDeadline || "no deadline set"}</b>.
+                  Accept to unlock the full guidelines and submit candidates.
+               </p>
+               {!denying ? (
+                  <div className="flex gap-2">
+                     <button
+                        className={btnPrimary}
+                        onClick={() => respond(true)}
+                     >
+                        Accept
+                     </button>
+                     <button
+                        className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm"
+                        onClick={() => setDenying(true)}
+                     >
+                        Deny
+                     </button>
+                  </div>
+               ) : (
+                  <div className="space-y-2">
+                     <textarea
+                        className={inputCls}
+                        rows={3}
+                        placeholder="Reason for declining (required)"
+                        value={reason}
+                        onChange={(e) => setReason(e.target.value)}
+                     />
+                     <div className="flex gap-2">
+                        <button
+                           className={btnPrimary}
+                           onClick={() => respond(false)}
+                        >
+                           Confirm decline
+                        </button>
+                        <button
+                           className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm"
+                           onClick={() => setDenying(false)}
+                        >
+                           Back
+                        </button>
+                     </div>
+                  </div>
+               )}
+               {gMsg && <p className="text-sm text-rose-700">{gMsg}</p>}
+            </Card>
+         )}
+         {isAgency && myAssign?.status === "Denied" && (
+            <Card className="bg-rose-50 p-5 text-sm">
+               You declined this requirement. Reason: {myAssign.denyReason}.
+               Axxon can re-invite you.
+            </Card>
+         )}
+         {isAgency && !myAssign && (
+            <Card className="bg-amber-50 p-5 text-sm">
+               No invitation on record for your agency. Please contact Axxon.
+            </Card>
+         )}
+
+         <Card className="space-y-2 p-5">
+            <h2 className="font-semibold">
+               {"Do's and don'ts for submission"}
+            </h2>
+            {profile.role === "staffing" ? (
+               <>
+                  <textarea
+                     className={inputCls}
+                     rows={4}
+                     value={guide}
+                     onChange={(e) => setGuide(e.target.value)}
+                  />
+                  <div className="flex items-center gap-3">
+                     <button className={btnPrimary} onClick={saveGuide}>
+                        Save
+                     </button>
+                     {gMsg && (
+                        <span className="text-sm text-slate-600">{gMsg}</span>
+                     )}
+                  </div>
+               </>
+            ) : myAssign?.status === "Accepted" ? (
+               <p className="whitespace-pre-wrap text-sm">
+                  {guide || "No specific guidelines provided."}
+               </p>
+            ) : (
+               <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
+                  🔒 Unlocked once you accept this requirement.
+               </p>
+            )}
          </Card>
 
          {profile.role === "staffing" && (

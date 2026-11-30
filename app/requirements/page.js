@@ -6,6 +6,8 @@ import AgencyPicker from "../components/AgencyPicker";
 import {
    collection,
    addDoc,
+   doc,
+   writeBatch,
    query,
    where,
    getDocs,
@@ -71,8 +73,9 @@ export default function Requirements() {
    async function add(e) {
       e.preventDefault();
       if (!form.title) return;
-      await addDoc(collection(db, "requirements"), {
-         ...form,
+      const { doDonts, ...rest } = form; // do's and don'ts must NOT go in the public requirement document
+      const rref = await addDoc(collection(db, "requirements"), {
+         ...rest,
          openings: Number(form.openings),
          commission: Number(form.commission) || 0,
          slotsPerAgency: Number(form.slotsPerAgency) || 3,
@@ -82,6 +85,20 @@ export default function Requirements() {
          createdBy: user.email,
          createdAt: serverTimestamp(),
       });
+      const b = writeBatch(db);
+      picked.forEach((id) =>
+         b.set(doc(db, "requirements", rref.id, "assignments", id), {
+            status: "Invited",
+            invitedAt: serverTimestamp(),
+            responseDeadline: form.inviteDeadline || "",
+            agencyName: vendors.find((v) => v.id === id)?.name || id,
+         }),
+      );
+      b.set(doc(db, "requirements", rref.id, "private", "guidelines"), {
+         doDonts,
+         updatedAt: serverTimestamp(),
+      });
+      await b.commit();
       setForm({
          ...form,
          title: "",
@@ -90,6 +107,8 @@ export default function Requirements() {
          commission: "",
          closingDate: "",
          startDate: "",
+         inviteDeadline: "",
+         doDonts: "",
       });
       setShow(false);
       setPicked([]);
@@ -292,6 +311,40 @@ export default function Requirements() {
                            value={form.startDate}
                            onChange={(e) =>
                               setForm({ ...form, startDate: e.target.value })
+                           }
+                        />
+                     </div>
+                  </div>
+
+                  <div className="grid gap-3 md:grid-cols-4">
+                     <div>
+                        <label className="mb-1 block text-xs font-medium text-slate-600">
+                           Agency response deadline
+                        </label>
+                        <input
+                           className={inputCls}
+                           type="date"
+                           value={form.inviteDeadline}
+                           onChange={(e) =>
+                              setForm({
+                                 ...form,
+                                 inviteDeadline: e.target.value,
+                              })
+                           }
+                        />
+                     </div>
+                     <div className="md:col-span-3">
+                        <label className="mb-1 block text-xs font-medium text-slate-600">
+                           {
+                              "Do's and don'ts for submission (agencies see this only after accepting)"
+                           }
+                        </label>
+                        <textarea
+                           className={inputCls}
+                           rows={3}
+                           value={form.doDonts}
+                           onChange={(e) =>
+                              setForm({ ...form, doDonts: e.target.value })
                            }
                         />
                      </div>
