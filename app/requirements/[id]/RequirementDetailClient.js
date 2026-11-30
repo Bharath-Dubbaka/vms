@@ -57,6 +57,11 @@ export default function RequirementDetail({ params }) {
 
    async function addCandidate(e) {
       e.preventDefault();
+      if (!resume) {
+         setErr("Please attach the candidate's resume before submitting.");
+         return;
+      }
+
       if (blocked) return;
       setErr("");
       setBusy(true);
@@ -244,6 +249,7 @@ export default function RequirementDetail({ params }) {
                            type="file"
                            className="hidden"
                            accept=".pdf,.doc,.docx,application/pdf"
+                           required
                            onChange={(e) =>
                               setResume(e.target.files[0] || null)
                            }
