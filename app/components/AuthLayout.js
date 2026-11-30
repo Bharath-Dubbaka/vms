@@ -13,7 +13,7 @@ export default function AuthLayout({ title, subtitle, children }) {
                <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-white/20 font-bold">
                   D
                </span>
-               DBK VMS
+               AXXON VMS
             </Link>
             <div>
                <h2 className="text-4xl font-semibold leading-tight">
@@ -28,7 +28,7 @@ export default function AuthLayout({ title, subtitle, children }) {
                </p>
             </div>
             {/* <p className="text-sm text-indigo-200">
-               © {new Date().getFullYear()} DBK VMS
+               © {new Date().getFullYear()} AXXON VMS
             </p> */}
             <div className="absolute -right-24 -top-24 h-72 w-72 rounded-full bg-white/10" />
             <div className="absolute -bottom-32 right-10 h-80 w-80 rounded-full bg-white/10" />

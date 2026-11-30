@@ -33,7 +33,7 @@ export default function Home() {
                <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-600 font-bold text-white">
                   D
                </span>
-               DBK VMS
+               AXXON VMS
             </div>
             <div className="flex items-center gap-3 text-sm">
                <Link
@@ -102,7 +102,7 @@ export default function Home() {
          </section>
 
          {/* <footer className="border-t border-slate-200 py-6 text-center text-sm text-slate-500">
-            © {new Date().getFullYear()} DBK VMS. All rights reserved.
+            © {new Date().getFullYear()} Axxon VMS. All rights reserved.
          </footer> */}
       </div>
    );

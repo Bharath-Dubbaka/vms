@@ -2,7 +2,8 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { auth } from "../../lib/firebase";
+import { auth, db } from "../../lib/firebase";
+import { doc, getDoc } from "firebase/firestore";
 import {
    signInWithEmailAndPassword,
    sendEmailVerification,
@@ -27,10 +28,13 @@ export default function Login() {
          const cred = await signInWithEmailAndPassword(auth, email, password);
          await cred.user.reload();
          if (!cred.user.emailVerified) {
-            setNeedsVerify(true);
-            setMsg("Your email isn't verified yet. Check your inbox.");
-            setBusy(false);
-            return;
+            const p = await getDoc(doc(db, "users", cred.user.uid));
+            if (!p.exists()) {
+               setNeedsVerify(true);
+               setMsg("Your email isn't verified yet. Check your inbox.");
+               setBusy(false);
+               return;
+            }
          }
          router.push("/dashboard");
       } catch {

@@ -1,6 +1,7 @@
 "use client";
 import { useState, useEffect } from "react";
 import Link from "next/link";
+import AgencyPicker from "../components/AgencyPicker";
 // import { useSearchParams } from "next/navigation";
 import {
    collection,
@@ -35,15 +36,24 @@ export default function Requirements() {
       category: CATEGORIES[0],
       openings: 1,
       location: "",
+      description: "",
+      commission: "",
+      closingDate: "",
+      startDate: "",
+      slotsPerAgency: 3,
    });
    const [vendors, setVendors] = useState([]);
    const [picked, setPicked] = useState([]);
 
    useEffect(() => {
+      if (profile?.role !== "staffing") return;
       getDocs(
-         query(collection(db, "companies"), where("type", "==", "vendor")),
+         query(
+            collection(db, "companies"),
+            where("type", "in", ["agency", "vendor"]),
+         ),
       ).then((s) => setVendors(s.docs.map((d) => ({ id: d.id, ...d.data() }))));
-   }, []);
+   }, [profile]);
 
    function togglePick(id) {
       setPicked(
@@ -64,14 +74,23 @@ export default function Requirements() {
       await addDoc(collection(db, "requirements"), {
          ...form,
          openings: Number(form.openings),
+         commission: Number(form.commission) || 0,
+         slotsPerAgency: Number(form.slotsPerAgency) || 3,
          companyId: profile.companyId,
          status: "Open",
-         vendorIds: picked,
-
+         agencyIds: picked,
          createdBy: user.email,
          createdAt: serverTimestamp(),
       });
-      setForm({ ...form, title: "", location: "" });
+      setForm({
+         ...form,
+         title: "",
+         location: "",
+         description: "",
+         commission: "",
+         closingDate: "",
+         startDate: "",
+      });
       setShow(false);
       setPicked([]);
       reload();
@@ -143,91 +162,150 @@ export default function Requirements() {
          {show && profile.role === "staffing" && (
             <Card className="p-5">
                <form onSubmit={add} className="space-y-4">
-                  <div className="grid gap-3 md:grid-cols-5">
-                     <input
-                        className={`${inputCls} md:col-span-2`}
-                        placeholder="Title (e.g. Senior Electrician)"
-                        required
-                        value={form.title}
-                        onChange={(e) =>
-                           setForm({ ...form, title: e.target.value })
-                        }
-                     />
-                     <select
+                  <div className="grid gap-3 md:grid-cols-4">
+                     <div className="md:col-span-2">
+                        <label className="mb-1 block text-xs font-medium text-slate-600">
+                           Title
+                        </label>
+                        <input
+                           className={inputCls}
+                           placeholder="e.g. Senior Electrician"
+                           required
+                           value={form.title}
+                           onChange={(e) =>
+                              setForm({ ...form, title: e.target.value })
+                           }
+                        />
+                     </div>
+                     <div>
+                        <label className="mb-1 block text-xs font-medium text-slate-600">
+                           Category
+                        </label>
+                        <select
+                           className={inputCls}
+                           value={form.category}
+                           onChange={(e) =>
+                              setForm({ ...form, category: e.target.value })
+                           }
+                        >
+                           {CATEGORIES.map((c) => (
+                              <option key={c}>{c}</option>
+                           ))}
+                        </select>
+                     </div>
+                     <div>
+                        <label className="mb-1 block text-xs font-medium text-slate-600">
+                           Location
+                        </label>
+                        <input
+                           className={inputCls}
+                           value={form.location}
+                           onChange={(e) =>
+                              setForm({ ...form, location: e.target.value })
+                           }
+                        />
+                     </div>
+                  </div>
+
+                  <div>
+                     <label className="mb-1 block text-xs font-medium text-slate-600">
+                        Full job description
+                     </label>
+                     <textarea
                         className={inputCls}
-                        value={form.category}
+                        rows={5}
+                        placeholder="Responsibilities, skills, experience, salary range..."
+                        value={form.description}
                         onChange={(e) =>
-                           setForm({ ...form, category: e.target.value })
-                        }
-                     >
-                        {CATEGORIES.map((c) => (
-                           <option key={c}>{c}</option>
-                        ))}
-                     </select>
-                     <input
-                        className={inputCls}
-                        type="number"
-                        min="1"
-                        placeholder="Openings"
-                        value={form.openings}
-                        onChange={(e) =>
-                           setForm({ ...form, openings: e.target.value })
-                        }
-                     />
-                     <input
-                        className={inputCls}
-                        placeholder="Location"
-                        value={form.location}
-                        onChange={(e) =>
-                           setForm({ ...form, location: e.target.value })
+                           setForm({ ...form, description: e.target.value })
                         }
                      />
                   </div>
 
-                  <div>
-                     <div className="mb-2 flex items-center justify-between">
-                        <p className="text-sm font-medium">Assign to vendors</p>
-                        {vendors.length > 0 && (
-                           <button
-                              type="button"
-                              className="text-sm text-indigo-600 hover:underline"
-                              onClick={() =>
-                                 setPicked(
-                                    picked.length === vendors.length
-                                       ? []
-                                       : vendors.map((v) => v.id),
-                                 )
-                              }
-                           >
-                              {picked.length === vendors.length
-                                 ? "Clear all"
-                                 : "Select all"}
-                           </button>
-                        )}
+                  <div className="grid gap-3 md:grid-cols-5">
+                     <div>
+                        <label className="mb-1 block text-xs font-medium text-slate-600">
+                           No. of positions
+                        </label>
+                        <input
+                           className={inputCls}
+                           type="number"
+                           min="1"
+                           value={form.openings}
+                           onChange={(e) =>
+                              setForm({ ...form, openings: e.target.value })
+                           }
+                        />
                      </div>
-                     <div className="flex flex-wrap gap-3">
-                        {vendors.map((v) => (
-                           <label
-                              key={v.id}
-                              className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-1.5 text-sm"
-                           >
-                              <input
-                                 type="checkbox"
-                                 checked={picked.includes(v.id)}
-                                 onChange={() => togglePick(v.id)}
-                              />
-                              {v.name}
-                           </label>
-                        ))}
-                        {vendors.length === 0 && (
-                           <p className="text-sm text-slate-500">
-                              No vendors yet. Add them in the Vendors tab.
-                           </p>
-                        )}
+                     <div>
+                        <label className="mb-1 block text-xs font-medium text-slate-600">
+                           Slots per agency
+                        </label>
+                        <input
+                           className={inputCls}
+                           type="number"
+                           min="1"
+                           value={form.slotsPerAgency}
+                           onChange={(e) =>
+                              setForm({
+                                 ...form,
+                                 slotsPerAgency: e.target.value,
+                              })
+                           }
+                        />
                      </div>
-                     <p className="mt-2 text-xs text-slate-500">
-                        Leave empty to assign later.
-                     </p>
+                     <div>
+                        <label className="mb-1 block text-xs font-medium text-slate-600">
+                           Commission (%)
+                        </label>
+                        <input
+                           className={inputCls}
+                           type="number"
+                           min="0"
+                           step="0.1"
+                           value={form.commission}
+                           onChange={(e) =>
+                              setForm({ ...form, commission: e.target.value })
+                           }
+                        />
+                     </div>
+                     <div>
+                        <label className="mb-1 block text-xs font-medium text-slate-600">
+                           Submission deadline
+                        </label>
+                        <input
+                           className={inputCls}
+                           type="date"
+                           value={form.closingDate}
+                           onChange={(e) =>
+                              setForm({ ...form, closingDate: e.target.value })
+                           }
+                        />
+                     </div>
+                     <div>
+                        <label className="mb-1 block text-xs font-medium text-slate-600">
+                           Expected start date
+                        </label>
+                        <input
+                           className={inputCls}
+                           type="date"
+                           value={form.startDate}
+                           onChange={(e) =>
+                              setForm({ ...form, startDate: e.target.value })
+                           }
+                        />
+                     </div>
+                  </div>
+
+                  <div className="max-w-sm">
+                     <label className="mb-1 block text-xs font-medium text-slate-600">
+                        Assign to agencies
+                     </label>
+                     <AgencyPicker
+                        agencies={vendors}
+                        value={picked}
+                        onChange={setPicked}
+                     />
                   </div>
 
                   <button className={btnPrimary}>Create requirement</button>
@@ -248,7 +326,7 @@ export default function Requirements() {
                      <th className="px-5 py-3">Requirement</th>
                      <th>Category</th>
                      <th>Location</th>
-                     <th>Vendors</th>
+                     {profile.role === "staffing" && <th>Agency</th>}{" "}
                      <th className="text-center">Openings</th>
                      <th className="text-center">Submitted</th>
                      <th className="text-center">Joined</th>
@@ -270,17 +348,20 @@ export default function Requirements() {
                            </td>
                            <td>{r.category}</td>
                            <td>{r.location || "-"}</td>
-                           <td>
-                              {(r.vendorIds || []).length === 0
-                                 ? "-"
-                                 : (r.vendorIds || [])
-                                      .map(
-                                         (id) =>
-                                            vendors.find((v) => v.id === id)
-                                               ?.name || id,
-                                      )
-                                      .join(", ")}
-                           </td>
+
+                           {profile.role === "staffing" && (
+                              <td>
+                                 {(r.agencyIds || []).length === 0
+                                    ? "-"
+                                    : (r.agencyIds || [])
+                                         .map(
+                                            (id) =>
+                                               vendors.find((v) => v.id === id)
+                                                  ?.name || id,
+                                         )
+                                         .join(", ")}
+                              </td>
+                           )}
                            <td className="text-center">{r.openings}</td>
                            <td className="text-center">{rc.length}</td>
                            <td className="text-center">

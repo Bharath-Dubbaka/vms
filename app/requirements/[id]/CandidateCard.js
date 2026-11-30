@@ -20,13 +20,15 @@ import {
    inputCls,
    initials,
 } from "../../components/ui";
+const UPLOAD_TYPES = DOC_TYPES.filter((t) => t !== "Resume");
+const UNLOCKED = ["Shortlisted", "Interview", "Offered", "Joined"];
 
 export default function CandidateCard({ cand, user, profile, onChange }) {
    const [open, setOpen] = useState(false);
    const [history, setHistory] = useState([]);
    const [docs, setDocs] = useState([]);
    const [note, setNote] = useState("");
-   const [docType, setDocType] = useState(DOC_TYPES[0]);
+   const [docType, setDocType] = useState(UPLOAD_TYPES[0]);
    const [msg, setMsg] = useState("");
 
    async function loadDetails() {
@@ -68,7 +70,7 @@ export default function CandidateCard({ cand, user, profile, onChange }) {
       setMsg("Uploading...");
       try {
          const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
-         const path = `bgv/${cand.companyId}/${cand.id}/${Date.now()}_${safeName}`;
+         const path = `bgv/${cand.agencyId}/${cand.id}/docs/${Date.now()}_${safeName}`;
          await uploadBytes(ref(storage, path), file);
          await addDoc(collection(db, "candidates", cand.id, "documents"), {
             docType,
@@ -80,11 +82,18 @@ export default function CandidateCard({ cand, user, profile, onChange }) {
          setMsg("Uploaded ✓");
          loadDetails();
       } catch {
-         setMsg("Upload failed (PDF/images under 10 MB only).");
+         console.error(err);
+         setMsg(
+            canUpload
+               ? "Upload failed (PDF, Word or images under 10 MB only)."
+               : "Documents can be uploaded after Axxon shortlists this candidate.",
+         );
       }
       e.target.value = "";
    }
 
+   const canUpload =
+      profile.role === "staffing" || UNLOCKED.includes(cand.status);
    async function view(path) {
       window.open(await getDownloadURL(ref(storage, path)), "_blank");
    }
@@ -102,7 +111,7 @@ export default function CandidateCard({ cand, user, profile, onChange }) {
                      "No contact details"}
                </p>
                <p className="text-xs text-slate-400">
-                  Submitted by {cand.vendorId}
+                  Submitted by {cand.agencyId}
                </p>
             </div>
             {profile.role === "staffing" && (
@@ -171,26 +180,33 @@ export default function CandidateCard({ cand, user, profile, onChange }) {
 
                <div>
                   <h3 className="mb-3 text-sm font-semibold">BGV documents</h3>
-                  <div className="flex gap-2">
-                     <select
-                        className={`${inputCls} max-w-[160px]`}
-                        value={docType}
-                        onChange={(e) => setDocType(e.target.value)}
-                     >
-                        {DOC_TYPES.map((t) => (
-                           <option key={t}>{t}</option>
-                        ))}
-                     </select>
-                     <label className="cursor-pointer rounded-lg bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-700">
-                        Upload
-                        <input
-                           type="file"
-                           className="hidden"
-                           accept="application/pdf,image/*"
-                           onChange={upload}
-                        />
-                     </label>
-                  </div>
+                  {canUpload ? (
+                     <div className="flex gap-2">
+                        <select
+                           className={`${inputCls} max-w-[160px]`}
+                           value={docType}
+                           onChange={(e) => setDocType(e.target.value)}
+                        >
+                           {UPLOAD_TYPES.map((t) => (
+                              <option key={t}>{t}</option>
+                           ))}
+                        </select>
+                        <label className="cursor-pointer rounded-lg bg-indigo-600 px-3 py-2 text-sm font-medium text-white hover:bg-indigo-700">
+                           Upload
+                           <input
+                              type="file"
+                              className="hidden"
+                              accept=".pdf,.doc,.docx,image/*,application/pdf"
+                              onChange={upload}
+                           />
+                        </label>
+                     </div>
+                  ) : (
+                     <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
+                        Other BGV documents can be uploaded once Axxon
+                        shortlists this candidate.
+                     </p>
+                  )}
                   {msg && <p className="mt-2 text-xs text-slate-600">{msg}</p>}
                   <ul className="mt-3 space-y-2">
                      {docs.map((d, i) => (

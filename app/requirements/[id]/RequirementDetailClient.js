@@ -3,16 +3,18 @@
 "use client";
 import { useEffect, useState, use } from "react";
 // import { useParams } from "next/navigation";
-import VendorAssign from "./VendorAssign";
+import AgencyAssign from "./AgencyAssign";
+import { ref as storageRef, uploadBytes } from "firebase/storage";
 import Link from "next/link";
 import {
    collection,
    addDoc,
+   setDoc,
    doc,
    getDoc,
    serverTimestamp,
 } from "firebase/firestore";
-import { db } from "../../../lib/firebase";
+import { db, storage } from "../../../lib/firebase";
 import { useUser } from "../../../lib/useUser";
 import { useData, countBy } from "../../../lib/useData";
 import { STATUSES } from "../../../lib/constants";
@@ -34,6 +36,9 @@ export default function RequirementDetail({ params }) {
    const [req, setReq] = useState(null);
    const [show, setShow] = useState(false);
    const [form, setForm] = useState({ name: "", email: "", phone: "" });
+   const [resume, setResume] = useState(null);
+   const [err, setErr] = useState("");
+   const [busy, setBusy] = useState(false);
 
    // useEffect(() => {
    //    if (!profile) return;
@@ -52,29 +57,67 @@ export default function RequirementDetail({ params }) {
 
    async function addCandidate(e) {
       e.preventDefault();
-      const ref = await addDoc(collection(db, "candidates"), {
-         ...form,
-         requirementId: id,
-         companyId: req.companyId,
-         vendorId: profile.companyId,
-         status: STATUSES[0],
-         createdBy: user.email,
-         createdAt: serverTimestamp(),
-      });
-      await addDoc(collection(db, "candidates", ref.id, "updates"), {
-         from: null,
-         to: STATUSES[0],
-         note: "Candidate submitted",
-         by: user.email,
-         at: serverTimestamp(),
-      });
-      setForm({ name: "", email: "", phone: "" });
-      setShow(false);
-      reload();
+      if (blocked) return;
+      setErr("");
+      setBusy(true);
+      let step = "creating the candidate";
+      try {
+         const cref = await addDoc(collection(db, "candidates"), {
+            ...form,
+            requirementId: id,
+            companyId: req.companyId,
+            agencyId: profile.companyId,
+            status: STATUSES[0],
+            createdBy: user.email,
+            createdAt: serverTimestamp(),
+         });
+         step = "saving the status history";
+         await addDoc(collection(db, "candidates", cref.id, "updates"), {
+            from: null,
+            to: STATUSES[0],
+            note: "Candidate submitted",
+            by: user.email,
+            at: serverTimestamp(),
+         });
+         if (resume) {
+            step = "uploading the resume";
+            const path = `bgv/${profile.companyId}/${cref.id}/resume`;
+            await uploadBytes(storageRef(storage, path), resume);
+            step = "saving the resume record";
+            await setDoc(
+               doc(db, "candidates", cref.id, "documents", "resume"),
+               {
+                  docType: "Resume",
+                  fileName: resume.name,
+                  path,
+                  by: user.email,
+                  at: serverTimestamp(),
+               },
+            );
+         }
+         setForm({ name: "", email: "", phone: "" });
+         setResume(null);
+         setShow(false);
+         reload();
+      } catch (e2) {
+         console.error("Failed while " + step, e2);
+         setErr(
+            `Failed while ${step}: ${e2.message.replace("Firebase: ", "")}`,
+         );
+      }
+      setBusy(false);
    }
 
    if (loading || !ready || !req) return <FullLoader />;
    const rc = cands.filter((c) => c.requirementId === id);
+   const isAgency = profile.role === "agency";
+   const slots = req.slotsPerAgency || 3;
+   const used = rc.filter(
+      (c) => c.agencyId === profile.companyId && c.status !== "Rejected",
+   ).length;
+   const closed =
+      !!req.closingDate && new Date(req.closingDate + "T23:59:59") < new Date();
+   const blocked = isAgency && (used >= slots || closed);
 
    const stats = [
       ["Openings", req.openings],
@@ -98,8 +141,18 @@ export default function RequirementDetail({ params }) {
                >
                   ← Back
                </Link>
-               <button className={btnPrimary} onClick={() => setShow(!show)}>
-                  {show ? "Cancel" : "+ Submit candidate"}
+               <button
+                  className={btnPrimary}
+                  disabled={blocked}
+                  onClick={() => setShow(!show)}
+               >
+                  {show
+                     ? "Cancel"
+                     : blocked
+                       ? closed
+                          ? "Closed"
+                          : "Slots full"
+                       : "+ Submit candidate"}
                </button>
             </>
          }
@@ -112,41 +165,99 @@ export default function RequirementDetail({ params }) {
                </Card>
             ))}
          </div>
+
+         {/* Details card */}
+         <Card className="space-y-4 p-5">
+            <div className="grid grid-cols-2 gap-4 text-sm md:grid-cols-5">
+               <div>
+                  <p className="text-xs text-slate-500">Commission</p>
+                  <p className="font-medium">
+                     {req.commission ? `${req.commission}%` : "-"}
+                  </p>
+               </div>
+               <div>
+                  <p className="text-xs text-slate-500">Submission deadline</p>
+                  <p className="font-medium">{req.closingDate || "-"}</p>
+               </div>
+               <div>
+                  <p className="text-xs text-slate-500">Expected start</p>
+                  <p className="font-medium">{req.startDate || "-"}</p>
+               </div>
+               <div>
+                  <p className="text-xs text-slate-500">Positions</p>
+                  <p className="font-medium">{req.openings}</p>
+               </div>
+               <div>
+                  <p className="text-xs text-slate-500">
+                     {isAgency ? "Your slots" : "Slots per agency"}
+                  </p>
+                  <p className="font-medium">
+                     {isAgency ? `${used}/${slots} used` : slots}
+                  </p>
+               </div>
+            </div>
+            <div>
+               <p className="mb-1 text-xs text-slate-500">Job description</p>
+               <p className="whitespace-pre-wrap text-sm">
+                  {req.description || "No description provided."}
+               </p>
+            </div>
+         </Card>
+
          {profile.role === "staffing" && (
-            <VendorAssign req={req} onChange={loadReq} />
+            <AgencyAssign req={req} cands={rc} onChange={loadReq} />
          )}
-         {show && (
+         {show && !blocked && (
             <Card className="p-5">
-               <form
-                  onSubmit={addCandidate}
-                  className="grid gap-3 md:grid-cols-4"
-               >
-                  <input
-                     className={inputCls}
-                     placeholder="Full name"
-                     required
-                     value={form.name}
-                     onChange={(e) =>
-                        setForm({ ...form, name: e.target.value })
-                     }
-                  />
-                  <input
-                     className={inputCls}
-                     placeholder="Email"
-                     value={form.email}
-                     onChange={(e) =>
-                        setForm({ ...form, email: e.target.value })
-                     }
-                  />
-                  <input
-                     className={inputCls}
-                     placeholder="Phone"
-                     value={form.phone}
-                     onChange={(e) =>
-                        setForm({ ...form, phone: e.target.value })
-                     }
-                  />
-                  <button className={btnPrimary}>Submit</button>
+               <form onSubmit={addCandidate} className="space-y-3">
+                  <div className="grid gap-3 md:grid-cols-3">
+                     <input
+                        className={inputCls}
+                        placeholder="Full name"
+                        required
+                        value={form.name}
+                        onChange={(e) =>
+                           setForm({ ...form, name: e.target.value })
+                        }
+                     />
+                     <input
+                        className={inputCls}
+                        placeholder="Email"
+                        value={form.email}
+                        onChange={(e) =>
+                           setForm({ ...form, email: e.target.value })
+                        }
+                     />
+                     <input
+                        className={inputCls}
+                        placeholder="Phone"
+                        value={form.phone}
+                        onChange={(e) =>
+                           setForm({ ...form, phone: e.target.value })
+                        }
+                     />
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3">
+                     <label className="cursor-pointer rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm hover:bg-slate-50">
+                        {resume ? resume.name : "Attach resume (PDF / Word)"}
+                        <input
+                           type="file"
+                           className="hidden"
+                           accept=".pdf,.doc,.docx,application/pdf"
+                           onChange={(e) =>
+                              setResume(e.target.files[0] || null)
+                           }
+                        />
+                     </label>
+                     <button className={btnPrimary} disabled={busy}>
+                        {busy ? "Submitting..." : "Submit"}
+                     </button>
+                  </div>
+                  {err && (
+                     <p className="rounded-lg bg-rose-50 p-3 text-sm text-rose-800">
+                        {err}
+                     </p>
+                  )}
                </form>
             </Card>
          )}

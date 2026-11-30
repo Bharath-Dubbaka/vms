@@ -1,4 +1,4 @@
-//app/vendors/page.js
+//app/Agencies/page.js
 "use client";
 import { useEffect, useState } from "react";
 import Link from "next/link";
@@ -22,19 +22,23 @@ import {
    inputCls,
    btnPrimary,
 } from "../components/ui";
+import { createAgencyLogin } from "../../lib/createLogin";
 
-export default function Vendors() {
+export default function Agencies() {
    const { user, profile, loading } = useUser();
    const { reqs, cands, ready } = useData(profile);
    const [vendors, setVendors] = useState([]);
    const [open, setOpen] = useState(null);
    const [show, setShow] = useState(false);
-   const [form, setForm] = useState({ name: "", domain: "" });
    const [msg, setMsg] = useState("");
+   const [form, setForm] = useState({ name: "", email: "", password: "" });
 
    async function loadVendors() {
       const s = await getDocs(
-         query(collection(db, "companies"), where("type", "==", "vendor")),
+         query(
+            collection(db, "companies"),
+            where("type", "in", ["agency", "vendor"]),
+         ),
       );
       setVendors(s.docs.map((d) => ({ id: d.id, ...d.data() })));
    }
@@ -45,18 +49,27 @@ export default function Vendors() {
    async function addVendor(e) {
       e.preventDefault();
       setMsg("");
-      const domain = form.domain.trim().toLowerCase();
+      const name = form.name.trim();
+      const email = form.email.trim().toLowerCase();
+      const slug = name
+         .toLowerCase()
+         .replace(/[^a-z0-9]+/g, "-")
+         .replace(/^-|-$/g, "");
       try {
-         await setDoc(doc(db, "companies", domain), {
-            name: form.name.trim(),
-            type: "vendor",
+         await setDoc(doc(db, "companies", slug), {
+            name,
+            type: "agency",
+            status: "approved",
+            spoc: { email },
             createdAt: serverTimestamp(),
          });
-         setForm({ name: "", domain: "" });
+         await createAgencyLogin(slug, email, form.password);
+         setForm({ name: "", email: "", password: "" });
          setShow(false);
          loadVendors();
-      } catch {
-         setMsg("Could not add vendor. It may already exist.");
+         setMsg(`Created ${name}. Login: ${email}`);
+      } catch (err) {
+         setMsg("Failed: " + err.message.replace("Firebase: ", ""));
       }
    }
 
@@ -67,20 +80,20 @@ export default function Vendors() {
    return (
       <AppShell
          user={user}
-         title="Vendors"
-         subtitle="Vendors, their requirements and submissions"
+         title="Agencies"
+         subtitle="Agencies, their requirements and submissions"
          actions={
             <button className={btnPrimary} onClick={() => setShow(!show)}>
-               {show ? "Cancel" : "+ Add vendor"}
+               {show ? "Cancel" : "+ Add agency"}
             </button>
          }
       >
          {show && (
             <Card className="p-5">
-               <form onSubmit={addVendor} className="grid gap-3 md:grid-cols-3">
+               <form onSubmit={addVendor} className="grid gap-3 md:grid-cols-4">
                   <input
                      className={inputCls}
-                     placeholder="Vendor name"
+                     placeholder="Agency name"
                      required
                      value={form.name}
                      onChange={(e) =>
@@ -89,28 +102,39 @@ export default function Vendors() {
                   />
                   <input
                      className={inputCls}
-                     placeholder="Email domain (e.g. vendorabc.com)"
+                     type="email"
+                     placeholder="Login email"
                      required
-                     value={form.domain}
+                     value={form.email}
                      onChange={(e) =>
-                        setForm({ ...form, domain: e.target.value })
+                        setForm({ ...form, email: e.target.value })
                      }
                   />
-                  <button className={btnPrimary}>Add vendor</button>
+                  <input
+                     className={inputCls}
+                     placeholder="Temporary password (min 6)"
+                     minLength={6}
+                     required
+                     value={form.password}
+                     onChange={(e) =>
+                        setForm({ ...form, password: e.target.value })
+                     }
+                  />
+                  <button className={btnPrimary}>Add agency</button>
                </form>
-               {msg && <p className="mt-3 text-sm text-rose-700">{msg}</p>}
                <p className="mt-3 text-xs text-slate-500">
-                  Anyone who signs up with this email domain becomes part of
-                  this vendor.
+                  Creates the agency and its login. Share the email and
+                  temporary password with them
                </p>
             </Card>
          )}
+         {msg && <p className="mt-3 text-sm text-rose-700">{msg}</p>}
 
          <Card className="overflow-x-auto">
             <table className="w-full text-sm">
                <thead className="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
                   <tr>
-                     <th className="px-5 py-3">Vendor</th>
+                     <th className="px-5 py-3">Agency</th>
                      <th className="text-center">Requirements</th>
                      <th className="text-center">Submitted</th>
                      <th className="text-center">Interview</th>
@@ -212,7 +236,7 @@ export default function Vendors() {
             </table>
             {vendors.length === 0 && (
                <p className="p-8 text-center text-sm text-slate-500">
-                  No vendors yet. Add your first one.
+                  No agencies yet. Add your first one.
                </p>
             )}
          </Card>

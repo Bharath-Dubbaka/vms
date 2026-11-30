@@ -21,7 +21,7 @@ export default function AppShell({ user, title, subtitle, actions, children }) {
       profile?.role === "staffing"
          ? [
               ...NAV.slice(0, 2),
-              { href: "/vendors", label: "Vendors", icon: "👥" },
+              { href: "/agencies", label: "Agencies", icon: "👥" },
               ...NAV.slice(2),
            ]
          : NAV;
@@ -41,7 +41,7 @@ export default function AppShell({ user, title, subtitle, actions, children }) {
                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-500 font-bold">
                   D
                </span>
-               <span className="text-lg font-semibold">DBK VMS</span>
+               <span className="text-lg font-semibold">AXXON VMS</span>
             </Link>
             <nav className="space-y-1">
                {nav.map((n) => {
@@ -79,7 +79,7 @@ export default function AppShell({ user, title, subtitle, actions, children }) {
          <div className="min-w-0 flex-1">
             {/* mobile top nav */}
             <div className="flex items-center gap-4 bg-slate-900 px-4 py-3 text-sm text-white md:hidden">
-               <span className="font-semibold">DBK VMS</span>
+               <span className="font-semibold">AXXON VMS</span>
                {nav.map((n) => (
                   <Link key={n.href} href={n.href} className="text-slate-300">
                      {n.label}

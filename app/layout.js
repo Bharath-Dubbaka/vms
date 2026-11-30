@@ -1,7 +1,7 @@
 import "./globals.css";
 
 export const metadata = {
-   title: "DBK VMS | Vendor Management System",
+   title: "AXXON VMS | Vendor Management System",
    description:
       "Manage requirements, candidates, and background verification in one place.",
 };
