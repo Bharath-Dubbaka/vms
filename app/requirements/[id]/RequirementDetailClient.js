@@ -248,20 +248,22 @@ export default function RequirementDetail({ params }) {
                         <input
                            type="file"
                            className="hidden"
-                           accept=".pdf,.doc,.docx,application/pdf"
-                           required
-                           onChange={(e) =>
-                              setResume(e.target.files[0] || null)
-                           }
+                           accept=".pdf,.doc,.docx"
+                           onChange={(e) => {
+                              setResume(e.target.files[0] || null);
+                              setErr("");
+                           }}
                         />
                      </label>
+
                      <button className={btnPrimary} disabled={busy}>
                         {busy ? "Submitting..." : "Submit"}
                      </button>
                   </div>
+
                   {err && (
-                     <p className="rounded-lg bg-rose-50 p-3 text-sm text-rose-800">
-                        {err}
+                     <p className="text-sm text-rose-600 flex items-center gap-1">
+                        ⚠ {err}
                      </p>
                   )}
                </form>
