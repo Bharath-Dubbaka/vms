@@ -44,8 +44,6 @@ function Field({ label, value }) {
 
 function AgencyDetail({ a, aa = [], vc = [], reqs = [], review = false }) {
    const spocs = a.spocs || (a.spoc ? [a.spoc] : []);
-   const [apprMsg, setApprMsg] = useState("");
-   const [invErr, setInvErr] = useState("");
 
    return (
       <div className="space-y-5 bg-slate-50 px-5 py-4">
@@ -177,6 +175,8 @@ export default function Agencies() {
    const [agr, setAgr] = useState({ date: "", expiry: "" });
    const [msg, setMsg] = useState("");
    const [busy, setBusy] = useState(false);
+   const [apprMsg, setApprMsg] = useState("");
+   const [invErr, setInvErr] = useState("");
 
    async function loadAll() {
       const a = await getDocs(
