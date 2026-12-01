@@ -67,3 +67,19 @@ export function initials(name = "") {
          .join("") || "?"
    );
 }
+
+export function Field({ label, error, children }) {
+   return (
+      <div>
+         {label && (
+            <label className="mb-1 block text-xs font-medium text-slate-600">
+               {label}
+            </label>
+         )}
+         {children}
+         {error && <p className="mt-1 text-xs text-rose-600">{error}</p>}
+      </div>
+   );
+}
+export const ic = (err) =>
+   err ? inputCls.replace("border-slate-300", "border-rose-400") : inputCls;

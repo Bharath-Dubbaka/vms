@@ -4,6 +4,7 @@ import { doc, getDoc, updateDoc, serverTimestamp } from "firebase/firestore";
 import { ref, uploadBytes } from "firebase/storage";
 import { db, storage } from "../../../lib/firebase";
 import { Card, inputCls, btnPrimary } from "../../components/ui";
+import { isEmail, isPhone, fileError, todayStr } from "../../../lib/validate";
 
 const DOC_LABELS = [
    "Trade license",
@@ -50,6 +51,7 @@ export default function OnboardClient({ params }) {
    const [label, setLabel] = useState(DOC_LABELS[0]);
    const [msg, setMsg] = useState("");
    const [busy, setBusy] = useState(false);
+   const [errs, setErrs] = useState([]);
 
    useEffect(() => {
       getDoc(doc(db, "invites", token))
@@ -62,7 +64,12 @@ export default function OnboardClient({ params }) {
 
    async function upload(e) {
       const file = e.target.files[0];
-      if (!file) return;
+      e.target.value = "";
+      const fe = fileError(file);
+      if (fe) {
+         setMsg(fe);
+         return;
+      }
       setMsg("Uploading...");
       try {
          const safe = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
@@ -71,27 +78,67 @@ export default function OnboardClient({ params }) {
          setDocs([...docs, { label, fileName: file.name, path }]);
          setMsg("Uploaded ✓");
       } catch {
-         setMsg("Upload failed (PDF, Word or image under 10 MB only).");
+         setMsg("Upload failed. Please try again.");
       }
-      e.target.value = "";
+   }
+
+   function validateForm() {
+      const e = [];
+      if (f.address.trim().length < 10)
+         e.push("Enter the full registered office address.");
+      if (!/^[A-Za-z0-9\-\/ ]{4,30}$/.test(f.licenseNo.trim()))
+         e.push(
+            "License number must be 4 to 30 characters (letters, digits, - or /).",
+         );
+      if (!f.licenseExpiry) e.push("Enter the license expiry date.");
+      else if (f.licenseExpiry <= todayStr())
+         e.push("The license has expired. Please provide a valid license.");
+      spocs.forEach((s, i) => {
+         const any = s.name || s.designation || s.email || s.phone;
+         if (i === 0 || any) {
+            const who = SPOC_TITLES[i].split(" (")[0];
+            if (s.name.trim().length < 2)
+               e.push(`${who} contact: enter a name.`);
+            if (!isEmail(s.email))
+               e.push(`${who} contact: enter a valid email.`);
+            if (!isPhone(s.phone))
+               e.push(`${who} contact: enter a valid phone number.`);
+         }
+      });
+      if (!docs.some((d) => d.label === "Trade license"))
+         e.push('Upload a document labelled "Trade license".');
+      return e;
    }
 
    async function submit(e) {
       e.preventDefault();
-      if (docs.length === 0) {
-         setMsg("Please upload at least your trade license.");
+      const ve = validateForm();
+      setErrs(ve);
+      if (ve.length) {
+         window.scrollTo({
+            top: document.body.scrollHeight,
+            behavior: "smooth",
+         });
          return;
       }
       setBusy(true);
       try {
          await updateDoc(doc(db, "invites", token), {
             status: "Submitted",
-            form: { ...f, spocs: spocs.filter((s) => s.name), docs },
+            form: {
+               ...f,
+               address: f.address.trim(),
+               licenseNo: f.licenseNo.trim(),
+               spocs: spocs.filter((s) => s.name.trim()),
+               docs,
+            },
             submittedAt: serverTimestamp(),
          });
          setInv({ ...inv, status: "Submitted" });
       } catch (err) {
-         setMsg("Could not submit: " + err.message.replace("Firebase: ", ""));
+         setErrs([
+            "Could not submit: " + err.message.replace("Firebase: ", ""),
+         ]);
       }
       setBusy(false);
    }
@@ -143,7 +190,7 @@ export default function OnboardClient({ params }) {
 
    return (
       <Shell>
-         <form onSubmit={submit} className="space-y-5">
+         <form onSubmit={submit} noValidate className="space-y-5">
             <Card className="space-y-3 p-6">
                <h1 className="text-xl font-semibold">{inv.agencyName}</h1>
                <p className="text-sm text-slate-500">
@@ -251,6 +298,16 @@ export default function OnboardClient({ params }) {
                {msg && <p className="text-sm text-slate-600">{msg}</p>}
             </Card>
 
+            {errs.length > 0 && (
+               <div className="rounded-lg bg-rose-50 p-4 text-sm text-rose-800">
+                  <p className="mb-1 font-medium">Please fix the following:</p>
+                  <ul className="list-disc pl-5">
+                     {errs.map((x, i) => (
+                        <li key={i}>{x}</li>
+                     ))}
+                  </ul>
+               </div>
+            )}
             <button className={`${btnPrimary} w-full`} disabled={busy}>
                {busy ? "Submitting..." : "Submit for approval"}
             </button>

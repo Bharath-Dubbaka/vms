@@ -5,6 +5,7 @@ import { signOut } from "firebase/auth";
 import { auth } from "@/lib/firebase";
 import { initials } from "./ui";
 import { useUser } from "../../lib/useUser";
+import NotificationBell from "./NotificationBell";
 
 const NAV = [
    { href: "/dashboard", label: "Dashboard", icon: "▦" },
@@ -102,7 +103,10 @@ export default function AppShell({ user, title, subtitle, actions, children }) {
                         </p>
                      )}
                   </div>
-                  <div className="flex gap-2">{actions}</div>
+                  <div className="flex items-center gap-2">
+                     {actions}
+                     <NotificationBell profile={profile} />
+                  </div>{" "}
                </div>
                {children}
             </main>

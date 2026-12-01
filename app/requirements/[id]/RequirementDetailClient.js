@@ -11,10 +11,12 @@ import {
    addDoc,
    setDoc,
    updateDoc,
+   writeBatch,
    doc,
    getDoc,
    serverTimestamp,
 } from "firebase/firestore";
+
 import { db, storage } from "../../../lib/firebase";
 import { useUser } from "../../../lib/useUser";
 import { useData, countBy } from "../../../lib/useData";
@@ -26,7 +28,17 @@ import {
    FullLoader,
    inputCls,
    btnPrimary,
+   Field,
+   ic,
 } from "../../components/ui";
+import {
+   isEmail,
+   isPhone,
+   isName,
+   phoneKey,
+   fileError,
+} from "../../../lib/validate";
+import { notify } from "../../../lib/notify";
 import CandidateCard from "./CandidateCard";
 
 export default function RequirementDetail({ params }) {
@@ -40,6 +52,7 @@ export default function RequirementDetail({ params }) {
    const [resume, setResume] = useState(null);
    const [err, setErr] = useState("");
    const [busy, setBusy] = useState(false);
+   const [cErrors, setCErrors] = useState({});
 
    // useEffect(() => {
    //    if (!profile) return;
@@ -86,22 +99,37 @@ export default function RequirementDetail({ params }) {
    }, [profile, id]);
 
    async function respond(accept) {
-      if (!accept && !reason.trim()) {
-         setGMsg("Please enter a reason for declining.");
+      if (!accept && reason.trim().length < 10) {
+         setGMsg(
+            "Please give a reason of at least 10 characters for declining.",
+         );
          return;
       }
-      await updateDoc(
-         doc(db, "requirements", id, "assignments", profile.companyId),
-         {
-            status: accept ? "Accepted" : "Denied",
-            respondedAt: serverTimestamp(),
-            denyReason: accept ? "" : reason.trim(),
-         },
-      );
-      setDenying(false);
-      setReason("");
-      setGMsg("");
-      loadExtra();
+      try {
+         await updateDoc(
+            doc(db, "requirements", id, "assignments", profile.companyId),
+            {
+               status: accept ? "Accepted" : "Denied",
+               respondedAt: serverTimestamp(),
+               denyReason: accept ? "" : reason.trim(),
+            },
+         );
+         notify(
+            req.companyId,
+            accept ? "Invitation accepted" : "Invitation declined",
+            `${myAssign?.agencyName || profile.companyId} ${accept ? "accepted" : "declined"} "${req.title}"${accept ? "" : ": " + reason.trim()}`,
+            `/requirements/${id}`,
+         );
+         setDenying(false);
+         setReason("");
+         setGMsg("");
+         loadExtra();
+      } catch (e) {
+         setGMsg(
+            "Couldn't save your response: " +
+               e.message.replace("Firebase: ", ""),
+         );
+      }
    }
 
    async function saveGuide() {
@@ -112,20 +140,37 @@ export default function RequirementDetail({ params }) {
       setGMsg("Saved ✓");
    }
 
+   function validateCand() {
+      const e = {};
+      if (!isName(form.name))
+         e.name = "Enter the candidate's full name (letters only).";
+      if (!isEmail(form.email)) e.email = "Enter a valid email address.";
+      if (!isPhone(form.phone))
+         e.phone = "Enter a valid phone number (8 to 15 digits).";
+      if (!resume) e.resume = "Attach the candidate's resume.";
+      else {
+         const fe = fileError(resume);
+         if (fe) e.resume = fe;
+      }
+      return e;
+   }
+
    async function addCandidate(e) {
       e.preventDefault();
-      if (!resume) {
-         setErr("Please attach the candidate's resume before submitting.");
-         return;
-      }
-
       if (blocked) return;
+      const ve = validateCand();
+      setCErrors(ve);
       setErr("");
+      if (Object.keys(ve).length) return;
       setBusy(true);
       let step = "creating the candidate";
       try {
-         const cref = await addDoc(collection(db, "candidates"), {
-            ...form,
+         const cref = doc(collection(db, "candidates"));
+         const batch = writeBatch(db);
+         batch.set(cref, {
+            name: form.name.trim(),
+            email: form.email.trim().toLowerCase(),
+            phone: form.phone.trim(),
             requirementId: id,
             companyId: req.companyId,
             agencyId: profile.companyId,
@@ -133,6 +178,18 @@ export default function RequirementDetail({ params }) {
             createdBy: user.email,
             createdAt: serverTimestamp(),
          });
+         // one record per (requirement, phone): a duplicate makes the whole batch fail
+         batch.set(doc(db, "dedupe", `${id}_${phoneKey(form.phone)}`), {
+            requirementId: id,
+            agencyId: profile.companyId,
+            createdAt: serverTimestamp(),
+         });
+         try {
+            await batch.commit();
+         } catch (e3) {
+            if (e3.code === "permission-denied") throw new Error("DUPLICATE");
+            throw e3;
+         }
          step = "saving the status history";
          await addDoc(collection(db, "candidates", cref.id, "updates"), {
             from: null,
@@ -141,31 +198,40 @@ export default function RequirementDetail({ params }) {
             by: user.email,
             at: serverTimestamp(),
          });
-         if (resume) {
-            step = "uploading the resume";
-            const path = `bgv/${profile.companyId}/${cref.id}/resume`;
-            await uploadBytes(storageRef(storage, path), resume);
-            step = "saving the resume record";
-            await setDoc(
-               doc(db, "candidates", cref.id, "documents", "resume"),
-               {
-                  docType: "Resume",
-                  fileName: resume.name,
-                  path,
-                  by: user.email,
-                  at: serverTimestamp(),
-               },
+         step = "uploading the resume";
+         const path = `bgv/${profile.companyId}/${cref.id}/resume`;
+         await uploadBytes(storageRef(storage, path), resume);
+         step = "saving the resume record";
+         await setDoc(doc(db, "candidates", cref.id, "documents", "resume"), {
+            docType: "Resume",
+            fileName: resume.name,
+            path,
+            by: user.email,
+            at: serverTimestamp(),
+         });
+         if (profile.role === "agency")
+            notify(
+               req.companyId,
+               "New candidate submitted",
+               `${form.name.trim()} for "${req.title}" by ${myAssign?.agencyName || profile.companyId}`,
+               `/requirements/${id}`,
             );
-         }
          setForm({ name: "", email: "", phone: "" });
          setResume(null);
+         setCErrors({});
          setShow(false);
          reload();
       } catch (e2) {
-         console.error("Failed while " + step, e2);
-         setErr(
-            `Failed while ${step}: ${e2.message.replace("Firebase: ", "")}`,
-         );
+         if (e2.message === "DUPLICATE") {
+            setCErrors({
+               phone: "A candidate with this phone number was already submitted for this requirement.",
+            });
+         } else {
+            console.error("Failed while " + step, e2);
+            setErr(
+               `Failed while ${step}: ${e2.message.replace("Firebase: ", "")}`,
+            );
+         }
       }
       setBusy(false);
    }
@@ -269,6 +335,68 @@ export default function RequirementDetail({ params }) {
             </div>
          </Card>
 
+         {/* new submission section */}
+         {show && !blocked && (
+            <Card className="p-5">
+               <form onSubmit={addCandidate} noValidate className="space-y-3">
+                  <div className="grid gap-3 md:grid-cols-3">
+                     <Field label="Full name" error={cErrors.name}>
+                        <input
+                           className={ic(cErrors.name)}
+                           value={form.name}
+                           onChange={(e) =>
+                              setForm({ ...form, name: e.target.value })
+                           }
+                        />
+                     </Field>
+                     <Field label="Email" error={cErrors.email}>
+                        <input
+                           className={ic(cErrors.email)}
+                           type="email"
+                           value={form.email}
+                           onChange={(e) =>
+                              setForm({ ...form, email: e.target.value })
+                           }
+                        />
+                     </Field>
+                     <Field label="Phone" error={cErrors.phone}>
+                        <input
+                           className={ic(cErrors.phone)}
+                           type="tel"
+                           value={form.phone}
+                           onChange={(e) =>
+                              setForm({ ...form, phone: e.target.value })
+                           }
+                        />
+                     </Field>
+                  </div>
+                  <Field error={cErrors.resume}>
+                     <div className="flex flex-wrap items-center gap-3">
+                        <label className="cursor-pointer rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm hover:bg-slate-50">
+                           {resume ? resume.name : "Attach resume (PDF / Word)"}
+                           <input
+                              type="file"
+                              className="hidden"
+                              accept=".pdf,.doc,.docx,application/pdf"
+                              onChange={(e) =>
+                                 setResume(e.target.files[0] || null)
+                              }
+                           />
+                        </label>
+                        <button className={btnPrimary} disabled={busy}>
+                           {busy ? "Submitting..." : "Submit"}
+                        </button>
+                     </div>
+                  </Field>
+                  {err && (
+                     <p className="rounded-lg bg-rose-50 p-3 text-sm text-rose-800">
+                        {err}
+                     </p>
+                  )}
+               </form>
+            </Card>
+         )}
+
          {isAgency && myAssign?.status === "Invited" && (
             <Card className="space-y-3 border-amber-300 bg-amber-50 p-5">
                <h2 className="font-semibold">
@@ -368,63 +496,6 @@ export default function RequirementDetail({ params }) {
 
          {profile.role === "staffing" && (
             <AgencyAssign req={req} cands={rc} onChange={loadReq} />
-         )}
-         {show && !blocked && (
-            <Card className="p-5">
-               <form onSubmit={addCandidate} className="space-y-3">
-                  <div className="grid gap-3 md:grid-cols-3">
-                     <input
-                        className={inputCls}
-                        placeholder="Full name"
-                        required
-                        value={form.name}
-                        onChange={(e) =>
-                           setForm({ ...form, name: e.target.value })
-                        }
-                     />
-                     <input
-                        className={inputCls}
-                        placeholder="Email"
-                        value={form.email}
-                        onChange={(e) =>
-                           setForm({ ...form, email: e.target.value })
-                        }
-                     />
-                     <input
-                        className={inputCls}
-                        placeholder="Phone"
-                        value={form.phone}
-                        onChange={(e) =>
-                           setForm({ ...form, phone: e.target.value })
-                        }
-                     />
-                  </div>
-                  <div className="flex flex-wrap items-center gap-3">
-                     <label className="cursor-pointer rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm hover:bg-slate-50">
-                        {resume ? resume.name : "Attach resume (PDF / Word)"}
-                        <input
-                           type="file"
-                           className="hidden"
-                           accept=".pdf,.doc,.docx"
-                           onChange={(e) => {
-                              setResume(e.target.files[0] || null);
-                              setErr("");
-                           }}
-                        />
-                     </label>
-
-                     <button className={btnPrimary} disabled={busy}>
-                        {busy ? "Submitting..." : "Submit"}
-                     </button>
-                  </div>
-
-                  {err && (
-                     <p className="text-sm text-rose-600 flex items-center gap-1">
-                        ⚠ {err}
-                     </p>
-                  )}
-               </form>
-            </Card>
          )}
 
          <div className="space-y-3">

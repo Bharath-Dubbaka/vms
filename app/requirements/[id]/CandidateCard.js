@@ -1,5 +1,3 @@
-//app/requirements/[id]/CandidateCard.js
-
 "use client";
 import { useState } from "react";
 import {
@@ -11,8 +9,10 @@ import {
    serverTimestamp,
 } from "firebase/firestore";
 import { ref, uploadBytes, getDownloadURL } from "firebase/storage";
-import { db, storage } from "@/lib/firebase";
-import { STATUSES, DOC_TYPES } from "@/lib/constants";
+import { db, storage } from "../../../lib/firebase";
+import { DOC_TYPES, NEXT_STATUS } from "../../../lib/constants";
+import { fileError } from "../../../lib/validate";
+import { notify } from "../../../lib/notify";
 import {
    Card,
    Badge,
@@ -20,6 +20,7 @@ import {
    inputCls,
    initials,
 } from "../../components/ui";
+
 const UPLOAD_TYPES = DOC_TYPES.filter((t) => t !== "Resume");
 const UNLOCKED = ["Shortlisted", "Interview", "Offered", "Joined"];
 
@@ -30,6 +31,12 @@ export default function CandidateCard({ cand, user, profile, onChange }) {
    const [note, setNote] = useState("");
    const [docType, setDocType] = useState(UPLOAD_TYPES[0]);
    const [msg, setMsg] = useState("");
+   const [sErr, setSErr] = useState("");
+
+   const isStaff = profile.role === "staffing";
+   const canUpload = isStaff || UNLOCKED.includes(cand.status);
+   const next = NEXT_STATUS[cand.status] || [];
+   const link = `/requirements/${cand.requirementId}`;
 
    async function loadDetails() {
       const h = await getDocs(collection(db, "candidates", cand.id, "updates"));
@@ -51,22 +58,54 @@ export default function CandidateCard({ cand, user, profile, onChange }) {
 
    async function changeStatus(to) {
       if (to === cand.status) return;
-      await updateDoc(doc(db, "candidates", cand.id), { status: to });
-      await addDoc(collection(db, "candidates", cand.id, "updates"), {
-         from: cand.status,
-         to,
-         note,
-         by: user.email,
-         at: serverTimestamp(),
-      });
-      setNote("");
-      onChange();
-      if (open) loadDetails();
+      setSErr("");
+      if (!next.includes(to)) {
+         setSErr(
+            `A candidate can't move from ${cand.status} to ${to}. Next allowed: ${next.join(", ") || "none"}.`,
+         );
+         return;
+      }
+      if (to === "Rejected" && note.trim().length < 5) {
+         setSErr(
+            "Add a reason (at least 5 characters) in the note box before rejecting.",
+         );
+         return;
+      }
+      try {
+         await updateDoc(doc(db, "candidates", cand.id), { status: to });
+         await addDoc(collection(db, "candidates", cand.id, "updates"), {
+            from: cand.status,
+            to,
+            note: note.trim(),
+            by: user.email,
+            at: serverTimestamp(),
+         });
+         if (cand.agencyId && cand.agencyId !== cand.companyId)
+            notify(
+               cand.agencyId,
+               `${cand.name}: ${cand.status} → ${to}`,
+               note.trim(),
+               link,
+            );
+         setNote("");
+         onChange();
+         if (open) loadDetails();
+      } catch (e) {
+         setSErr(
+            "Couldn't update the status: " +
+               e.message.replace("Firebase: ", ""),
+         );
+      }
    }
 
    async function upload(e) {
       const file = e.target.files[0];
-      if (!file) return;
+      e.target.value = "";
+      const fe = fileError(file);
+      if (fe) {
+         setMsg(fe);
+         return;
+      }
       setMsg("Uploading...");
       try {
          const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
@@ -79,21 +118,25 @@ export default function CandidateCard({ cand, user, profile, onChange }) {
             by: user.email,
             at: serverTimestamp(),
          });
+         if (profile.role === "agency")
+            notify(
+               cand.companyId,
+               `New document: ${docType}`,
+               `${cand.name} · ${file.name}`,
+               link,
+            );
          setMsg("Uploaded ✓");
          loadDetails();
-      } catch {
+      } catch (err) {
          console.error(err);
          setMsg(
             canUpload
-               ? "Upload failed (PDF, Word or images under 10 MB only)."
+               ? "Upload failed. Check the file type and size, then try again."
                : "Documents can be uploaded after Axxon shortlists this candidate.",
          );
       }
-      e.target.value = "";
    }
 
-   const canUpload =
-      profile.role === "staffing" || UNLOCKED.includes(cand.status);
    async function view(path) {
       window.open(await getDownloadURL(ref(storage, path)), "_blank");
    }
@@ -110,31 +153,39 @@ export default function CandidateCard({ cand, user, profile, onChange }) {
                   {[cand.email, cand.phone].filter(Boolean).join(" · ") ||
                      "No contact details"}
                </p>
-               <p className="text-xs text-slate-400">
-                  Submitted by {cand.agencyId}
-               </p>
+               {isStaff && cand.agencyId && (
+                  <p className="text-xs text-slate-400">
+                     Submitted by {cand.agencyId}
+                  </p>
+               )}
             </div>
-            {profile.role === "staffing" && (
+
+            {isStaff && next.length > 0 && (
                <input
-                  className={`${inputCls} hidden max-w-[200px] md:block`}
-                  placeholder="Note (optional)"
+                  className={`${inputCls} w-full md:max-w-[220px]`}
+                  placeholder="Note (required to reject)"
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
                />
             )}
-            {profile.role === "staffing" ? (
+
+            {isStaff && next.length > 0 ? (
                <select
                   value={cand.status}
                   onChange={(e) => changeStatus(e.target.value)}
                   className={`rounded-full px-3 py-1.5 text-xs font-medium ring-1 ring-inset outline-none ${STATUS_STYLES[cand.status]}`}
                >
-                  {STATUSES.map((s) => (
-                     <option key={s}>{s}</option>
+                  <option value={cand.status}>{cand.status}</option>
+                  {next.map((s) => (
+                     <option key={s} value={s}>
+                        {s}
+                     </option>
                   ))}
                </select>
             ) : (
                <Badge>{cand.status}</Badge>
             )}
+
             <button
                onClick={toggle}
                className="text-sm text-indigo-600 hover:underline"
@@ -142,6 +193,7 @@ export default function CandidateCard({ cand, user, profile, onChange }) {
                {open ? "Hide" : "Details"}
             </button>
          </div>
+         {sErr && <p className="px-4 pb-3 text-sm text-rose-700">{sErr}</p>}
 
          {open && (
             <div className="grid gap-6 border-t border-slate-100 bg-slate-50 p-5 md:grid-cols-2">
@@ -170,7 +222,7 @@ export default function CandidateCard({ cand, user, profile, onChange }) {
                            </p>
                            {h.note && (
                               <p className="mt-0.5 text-xs italic text-slate-600">
-                                 "{h.note}"
+                                 &quot;{h.note}&quot;
                               </p>
                            )}
                         </li>

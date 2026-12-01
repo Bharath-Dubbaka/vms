@@ -25,7 +25,11 @@ import {
    inputCls,
    btnPrimary,
    btnGhost,
+   Field,
+   ic,
 } from "../components/ui";
+import { notifyMany } from "../../lib/notify";
+import { todayStr } from "../../lib/validate";
 
 export default function Requirements() {
    const { user, profile, loading } = useUser();
@@ -43,9 +47,15 @@ export default function Requirements() {
       closingDate: "",
       startDate: "",
       slotsPerAgency: 3,
+      inviteDeadline: "",
+      doDonts: "",
    });
    const [vendors, setVendors] = useState([]);
    const [picked, setPicked] = useState([]);
+   const [errors, setErrors] = useState({});
+   const [saveErr, setSaveErr] = useState("");
+   const [saving, setSaving] = useState(false);
+   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
 
    useEffect(() => {
       if (profile?.role !== "staffing") return;
@@ -70,49 +80,107 @@ export default function Requirements() {
       if (new URLSearchParams(window.location.search).get("new")) setShow(true);
    }, []);
 
+   function validate() {
+      const e = {};
+      const t = todayStr();
+      const whole = (v) => Number.isInteger(Number(v)) && Number(v) >= 1;
+      if (form.title.trim().length < 3)
+         e.title = "Enter a title (at least 3 characters).";
+      if (!form.location.trim()) e.location = "Enter the work location.";
+      if (form.description.trim().length < 20)
+         e.description = "Add a job description (at least 20 characters).";
+      if (!whole(form.openings))
+         e.openings = "Enter a whole number, 1 or more.";
+      if (!whole(form.slotsPerAgency))
+         e.slotsPerAgency = "Enter a whole number, 1 or more.";
+      if (
+         form.commission === "" ||
+         Number(form.commission) < 0 ||
+         Number(form.commission) > 100
+      )
+         e.commission = "Enter a value between 0 and 100.";
+      if (!form.closingDate) e.closingDate = "Select the submission deadline.";
+      else if (form.closingDate < t)
+         e.closingDate = "Deadline can't be in the past.";
+      if (!form.startDate) e.startDate = "Select the expected start date.";
+      else if (form.closingDate && form.startDate < form.closingDate)
+         e.startDate = "Must be on or after the deadline.";
+      if (form.inviteDeadline) {
+         if (form.inviteDeadline < t)
+            e.inviteDeadline = "Can't be in the past.";
+         else if (form.closingDate && form.inviteDeadline > form.closingDate)
+            e.inviteDeadline = "Must be on or before the submission deadline.";
+      } else if (picked.length > 0)
+         e.inviteDeadline = "Set a response deadline for the invited agencies.";
+      return e;
+   }
+
    async function add(e) {
       e.preventDefault();
-      if (!form.title) return;
-      const { doDonts, ...rest } = form; // do's and don'ts must NOT go in the public requirement document
-      const rref = await addDoc(collection(db, "requirements"), {
-         ...rest,
-         openings: Number(form.openings),
-         commission: Number(form.commission) || 0,
-         slotsPerAgency: Number(form.slotsPerAgency) || 3,
-         companyId: profile.companyId,
-         status: "Open",
-         agencyIds: picked,
-         createdBy: user.email,
-         createdAt: serverTimestamp(),
-      });
-      const b = writeBatch(db);
-      picked.forEach((id) =>
-         b.set(doc(db, "requirements", rref.id, "assignments", id), {
-            status: "Invited",
-            invitedAt: serverTimestamp(),
-            responseDeadline: form.inviteDeadline || "",
-            agencyName: vendors.find((v) => v.id === id)?.name || id,
-         }),
-      );
-      b.set(doc(db, "requirements", rref.id, "private", "guidelines"), {
-         doDonts,
-         updatedAt: serverTimestamp(),
-      });
-      await b.commit();
-      setForm({
-         ...form,
-         title: "",
-         location: "",
-         description: "",
-         commission: "",
-         closingDate: "",
-         startDate: "",
-         inviteDeadline: "",
-         doDonts: "",
-      });
-      setShow(false);
-      setPicked([]);
-      reload();
+      const ve = validate();
+      setErrors(ve);
+      setSaveErr("");
+      if (Object.keys(ve).length) return;
+      setSaving(true);
+      try {
+         const { doDonts, ...rest } = form;
+         const rref = doc(collection(db, "requirements"));
+         const b = writeBatch(db);
+         b.set(rref, {
+            ...rest,
+            title: form.title.trim(),
+            location: form.location.trim(),
+            description: form.description.trim(),
+            openings: Number(form.openings),
+            commission: Number(form.commission),
+            slotsPerAgency: Number(form.slotsPerAgency),
+            companyId: profile.companyId,
+            status: "Open",
+            agencyIds: picked,
+            createdBy: user.email,
+            createdAt: serverTimestamp(),
+         });
+         picked.forEach((id) =>
+            b.set(doc(db, "requirements", rref.id, "assignments", id), {
+               status: "Invited",
+               invitedAt: serverTimestamp(),
+               responseDeadline: form.inviteDeadline || "",
+               agencyName: vendors.find((v) => v.id === id)?.name || id,
+            }),
+         );
+         b.set(doc(db, "requirements", rref.id, "private", "guidelines"), {
+            doDonts: (doDonts || "").trim(),
+            updatedAt: serverTimestamp(),
+         });
+         await b.commit();
+         notifyMany(
+            picked,
+            "New requirement invitation",
+            `${form.title.trim()}. Respond by ${form.inviteDeadline || "the deadline"}.`,
+            `/requirements/${rref.id}`,
+         );
+         setForm({
+            ...form,
+            title: "",
+            location: "",
+            description: "",
+            commission: "",
+            closingDate: "",
+            startDate: "",
+            inviteDeadline: "",
+            doDonts: "",
+         });
+         setErrors({});
+         setShow(false);
+         setPicked([]);
+         reload();
+      } catch (err) {
+         setSaveErr(
+            "Couldn't create the requirement: " +
+               err.message.replace("Firebase: ", ""),
+         );
+      }
+      setSaving(false);
    }
 
    if (loading || !ready) return <FullLoader />;
@@ -180,188 +248,158 @@ export default function Requirements() {
          )} */}
          {show && profile.role === "staffing" && (
             <Card className="p-5">
-               <form onSubmit={add} className="space-y-4">
+               <form onSubmit={add} noValidate className="space-y-4">
                   <div className="grid gap-3 md:grid-cols-4">
                      <div className="md:col-span-2">
-                        <label className="mb-1 block text-xs font-medium text-slate-600">
-                           Title
-                        </label>
-                        <input
-                           className={inputCls}
-                           placeholder="e.g. Senior Electrician"
-                           required
-                           value={form.title}
-                           onChange={(e) =>
-                              setForm({ ...form, title: e.target.value })
-                           }
-                        />
+                        <Field label="Title" error={errors.title}>
+                           <input
+                              className={ic(errors.title)}
+                              placeholder="e.g. Senior Electrician"
+                              value={form.title}
+                              onChange={set("title")}
+                           />
+                        </Field>
                      </div>
-                     <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-600">
-                           Category
-                        </label>
+                     <Field label="Category">
                         <select
                            className={inputCls}
                            value={form.category}
-                           onChange={(e) =>
-                              setForm({ ...form, category: e.target.value })
-                           }
+                           onChange={set("category")}
                         >
                            {CATEGORIES.map((c) => (
                               <option key={c}>{c}</option>
                            ))}
                         </select>
-                     </div>
-                     <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-600">
-                           Location
-                        </label>
+                     </Field>
+                     <Field label="Location" error={errors.location}>
                         <input
-                           className={inputCls}
+                           className={ic(errors.location)}
                            value={form.location}
-                           onChange={(e) =>
-                              setForm({ ...form, location: e.target.value })
-                           }
+                           onChange={set("location")}
                         />
-                     </div>
+                     </Field>
                   </div>
 
-                  <div>
-                     <label className="mb-1 block text-xs font-medium text-slate-600">
-                        Full job description
-                     </label>
+                  <Field
+                     label="Full job description"
+                     error={errors.description}
+                  >
                      <textarea
-                        className={inputCls}
+                        className={ic(errors.description)}
                         rows={5}
                         placeholder="Responsibilities, skills, experience, salary range..."
                         value={form.description}
-                        onChange={(e) =>
-                           setForm({ ...form, description: e.target.value })
-                        }
+                        onChange={set("description")}
                      />
-                  </div>
+                  </Field>
 
                   <div className="grid gap-3 md:grid-cols-5">
-                     <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-600">
-                           No. of positions
-                        </label>
+                     <Field label="No. of positions" error={errors.openings}>
                         <input
-                           className={inputCls}
+                           className={ic(errors.openings)}
                            type="number"
                            min="1"
                            value={form.openings}
-                           onChange={(e) =>
-                              setForm({ ...form, openings: e.target.value })
-                           }
+                           onChange={set("openings")}
                         />
-                     </div>
-                     <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-600">
-                           Slots per agency
-                        </label>
+                     </Field>
+                     <Field
+                        label="Slots per agency"
+                        error={errors.slotsPerAgency}
+                     >
                         <input
-                           className={inputCls}
+                           className={ic(errors.slotsPerAgency)}
                            type="number"
                            min="1"
                            value={form.slotsPerAgency}
-                           onChange={(e) =>
-                              setForm({
-                                 ...form,
-                                 slotsPerAgency: e.target.value,
-                              })
-                           }
+                           onChange={set("slotsPerAgency")}
                         />
-                     </div>
-                     <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-600">
-                           Commission (%)
-                        </label>
+                     </Field>
+                     <Field label="Commission (%)" error={errors.commission}>
                         <input
-                           className={inputCls}
+                           className={ic(errors.commission)}
                            type="number"
                            min="0"
+                           max="100"
                            step="0.1"
                            value={form.commission}
-                           onChange={(e) =>
-                              setForm({ ...form, commission: e.target.value })
-                           }
+                           onChange={set("commission")}
                         />
-                     </div>
-                     <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-600">
-                           Submission deadline
-                        </label>
+                     </Field>
+                     <Field
+                        label="Submission deadline"
+                        error={errors.closingDate}
+                     >
                         <input
-                           className={inputCls}
+                           className={ic(errors.closingDate)}
                            type="date"
+                           min={todayStr()}
                            value={form.closingDate}
-                           onChange={(e) =>
-                              setForm({ ...form, closingDate: e.target.value })
-                           }
+                           onChange={set("closingDate")}
                         />
-                     </div>
-                     <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-600">
-                           Expected start date
-                        </label>
+                     </Field>
+                     <Field
+                        label="Expected start date"
+                        error={errors.startDate}
+                     >
                         <input
-                           className={inputCls}
+                           className={ic(errors.startDate)}
                            type="date"
+                           min={form.closingDate || todayStr()}
                            value={form.startDate}
-                           onChange={(e) =>
-                              setForm({ ...form, startDate: e.target.value })
-                           }
+                           onChange={set("startDate")}
                         />
-                     </div>
+                     </Field>
                   </div>
 
                   <div className="grid gap-3 md:grid-cols-4">
-                     <div>
-                        <label className="mb-1 block text-xs font-medium text-slate-600">
-                           Agency response deadline
-                        </label>
+                     <Field
+                        label="Agency response deadline"
+                        error={errors.inviteDeadline}
+                     >
                         <input
-                           className={inputCls}
+                           className={ic(errors.inviteDeadline)}
                            type="date"
+                           min={todayStr()}
                            value={form.inviteDeadline}
-                           onChange={(e) =>
-                              setForm({
-                                 ...form,
-                                 inviteDeadline: e.target.value,
-                              })
-                           }
+                           onChange={set("inviteDeadline")}
                         />
-                     </div>
+                     </Field>
                      <div className="md:col-span-3">
-                        <label className="mb-1 block text-xs font-medium text-slate-600">
-                           {
-                              "Do's and don'ts for submission (agencies see this only after accepting)"
-                           }
-                        </label>
-                        <textarea
-                           className={inputCls}
-                           rows={3}
-                           value={form.doDonts}
-                           onChange={(e) =>
-                              setForm({ ...form, doDonts: e.target.value })
-                           }
-                        />
+                        <Field label="Do's and don'ts for submission (agencies see this only after accepting)">
+                           <textarea
+                              className={inputCls}
+                              rows={3}
+                              value={form.doDonts}
+                              onChange={set("doDonts")}
+                           />
+                        </Field>
                      </div>
                   </div>
 
                   <div className="max-w-sm">
-                     <label className="mb-1 block text-xs font-medium text-slate-600">
-                        Assign to agencies
-                     </label>
-                     <AgencyPicker
-                        agencies={vendors}
-                        value={picked}
-                        onChange={setPicked}
-                     />
+                     <Field label="Assign to agencies">
+                        <AgencyPicker
+                           agencies={vendors}
+                           value={picked}
+                           onChange={setPicked}
+                        />
+                     </Field>
                   </div>
 
-                  <button className={btnPrimary}>Create requirement</button>
+                  {Object.keys(errors).length > 0 && (
+                     <p className="rounded-lg bg-rose-50 p-3 text-sm text-rose-800">
+                        Please fix the highlighted fields.
+                     </p>
+                  )}
+                  {saveErr && (
+                     <p className="rounded-lg bg-rose-50 p-3 text-sm text-rose-800">
+                        {saveErr}
+                     </p>
+                  )}
+                  <button className={btnPrimary} disabled={saving}>
+                     {saving ? "Creating..." : "Create requirement"}
+                  </button>
                </form>
             </Card>
          )}

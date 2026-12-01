@@ -28,6 +28,7 @@ import {
    btnPrimary,
    btnGhost,
 } from "../components/ui";
+import { isEmail } from "../../lib/validate";
 
 const viewFile = async (path) =>
    window.open(await getDownloadURL(ref(storage, path)), "_blank");
@@ -44,6 +45,7 @@ function Field({ label, value }) {
 function AgencyDetail({ a, aa = [], vc = [], reqs = [], review = false }) {
    const spocs = a.spocs || (a.spoc ? [a.spoc] : []);
    const [apprMsg, setApprMsg] = useState("");
+   const [invErr, setInvErr] = useState("");
 
    return (
       <div className="space-y-5 bg-slate-50 px-5 py-4">
@@ -217,11 +219,28 @@ export default function Agencies() {
    async function createInvite(e) {
       e.preventDefault();
       setMsg("");
+      setInvErr("");
+      const name = form.name.trim();
+      const email = form.email.trim().toLowerCase();
+      if (name.length < 2)
+         return setInvErr("Enter the agency name (at least 2 characters).");
+      if (!isEmail(email))
+         return setInvErr("Enter a valid agency email address.");
+      if (invites.some((i) => i.email === email && i.status !== "Rejected"))
+         return setInvErr("An invitation for this email already exists.");
+      if (agencies.some((a) => (a.loginEmail || "").toLowerCase() === email))
+         return setInvErr("An agency with this login email already exists.");
+      if (
+         agencies.some(
+            (a) => a.name.trim().toLowerCase() === name.toLowerCase(),
+         )
+      )
+         return setInvErr("An agency with this name already exists.");
       const token = crypto.randomUUID().replace(/-/g, "");
       try {
          await setDoc(doc(db, "invites", token), {
-            agencyName: form.name.trim(),
-            email: form.email.trim().toLowerCase(),
+            agencyName: name,
+            email,
             status: "Invited",
             createdBy: user.email,
             createdAt: serverTimestamp(),
@@ -234,7 +253,10 @@ export default function Agencies() {
          setForm({ name: "", email: "" });
          loadAll();
       } catch (err) {
-         setMsg("Failed: " + err.message.replace("Firebase: ", ""));
+         setInvErr(
+            "Couldn't create the invite: " +
+               err.message.replace("Firebase: ", ""),
+         );
       }
    }
 
@@ -245,9 +267,19 @@ export default function Agencies() {
    }
 
    async function approve(inv) {
+      if (!agr.date || !agr.expiry) {
+         setApprMsg("Enter both the agreement date and the agreement expiry.");
+         return;
+      }
+      if (agr.expiry <= agr.date) {
+         setApprMsg("Agreement expiry must be after the agreement date.");
+         return;
+      }
+
       setBusy(true);
-      // setApprMsg("");
+      setApprMsg("");
       setMsg("");
+
       try {
          const f = inv.form;
          let slug = inv.agencyName
@@ -294,7 +326,7 @@ export default function Agencies() {
          loadAll();
       } catch (err) {
          console.error("Approve failed:", err);
-         // setApprMsg((err.message || "Unknown error").replace("Firebase: ", ""));
+         setApprMsg((err.message || "Unknown error").replace("Firebase: ", ""));
       }
       setBusy(false);
    }
@@ -437,6 +469,7 @@ export default function Agencies() {
                   <h2 className="mb-3 font-semibold">Invite a new agency</h2>
                   <form
                      onSubmit={createInvite}
+                     noValidate
                      className="grid gap-3 md:grid-cols-3"
                   >
                      <input
@@ -460,6 +493,11 @@ export default function Agencies() {
                      />
                      <button className={btnPrimary}>Create invite link</button>
                   </form>
+                  {invErr && (
+                     <p className="mt-3 rounded-lg bg-rose-50 p-3 text-sm text-rose-800">
+                        {invErr}
+                     </p>
+                  )}
                </Card>
 
                <Card className="overflow-x-auto">
@@ -579,6 +617,11 @@ export default function Agencies() {
                                           >
                                              Reject
                                           </button>
+                                          {apprMsg && (
+                                             <p className="w-full rounded-lg bg-rose-50 p-3 text-sm text-rose-800">
+                                                {apprMsg}
+                                             </p>
+                                          )}
                                        </div>
                                     </td>
                                  </tr>
