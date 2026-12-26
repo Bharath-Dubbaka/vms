@@ -1,5 +1,5 @@
 "use client";
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import {
    collection,
    addDoc,
@@ -63,6 +63,10 @@ export default function CandidateCard({ cand, user, profile, onChange }) {
    const next = NEXT_STATUS[cand.status] || [];
    const link = `/requirements/${cand.requirementId}`;
    const isInternal = cand.sourceType === "internal" || !!cand.recruiterId;
+
+   useEffect(() => {
+      setTargetStatus(cand.status);
+   }, [cand.status]);
 
    async function loadDetails() {
       const h = await getDocs(collection(db, "candidates", cand.id, "updates"));

@@ -180,6 +180,40 @@ export default function Seed() {
       setBusy(false);
    }
 
+   async function removeOldNonV2Agencies() {
+      const v2Slugs = new Set(V2_AGENCIES.map(([s]) => s));
+      const snap = await getDocs(collection(db, "companies"));
+      const oldDocs = snap.docs.filter((d) => {
+         const data = d.data();
+         return (
+            (data.type === "agency" || data.type === "vendor") &&
+            !v2Slugs.has(d.id)
+         );
+      });
+      if (oldDocs.length === 0) {
+         setMsg("Only the 6 V2 agencies exist—no old test agencies found.");
+         return;
+      }
+      const names = oldDocs.map((d) => d.data().name || d.id).join(", ");
+      if (
+         !window.confirm(
+            `Remove these ${oldDocs.length} old/test agencies from the agency list?\n\n${names}`,
+         )
+      )
+         return;
+
+      setBusy(true);
+      try {
+         const b = writeBatch(db);
+         oldDocs.forEach((d) => b.delete(d.ref));
+         await b.commit();
+         setMsg(`Removed ${oldDocs.length} old/test agencies: ${names}`);
+      } catch (e) {
+         setMsg("Cleanup failed: " + e.message);
+      }
+      setBusy(false);
+   }
+
    async function seedSampleActivity() {
       setBusy(true);
       setMsg("Creating sample V2 requirements and candidates...");
@@ -490,6 +524,13 @@ export default function Seed() {
                      onClick={seedSampleActivity}
                   >
                      Seed Sample V2 Test Data
+                  </button>
+                  <button
+                     className={btnGhost}
+                     disabled={busy}
+                     onClick={removeOldNonV2Agencies}
+                  >
+                     Remove Old Non-V2 Test Agencies
                   </button>
                </div>
             </div>
