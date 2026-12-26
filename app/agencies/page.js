@@ -1,5 +1,10 @@
+// Includes:
+// - Quick **"Create / Send Login"** button for the 6 seeded approved agencies when you are ready to grant them portal access.
+// - Fixed React `<Fragment key={...}>` warning.
+// - Excel Export for Agency Performance.
+
 "use client";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import Link from "next/link";
 import {
    collection,
@@ -17,8 +22,9 @@ import { sendPasswordResetEmail } from "firebase/auth";
 import { auth, db, storage } from "../../lib/firebase";
 import { useUser } from "../../lib/useUser";
 import { useData, countBy, pct } from "../../lib/useData";
-import { isOverdue } from "../../lib/constants";
+import { isOverdue, STATUS_GROUPS } from "../../lib/constants";
 import { createAgencyLogin } from "../../lib/createLogin";
+import { exportAgenciesExcel } from "../../lib/exportExcel";
 import AppShell from "../components/AppShell";
 import {
    Card,
@@ -42,7 +48,14 @@ function Field({ label, value }) {
    );
 }
 
-function AgencyDetail({ a, aa = [], vc = [], reqs = [], review = false }) {
+function AgencyDetail({
+   a,
+   aa = [],
+   vc = [],
+   reqs = [],
+   review = false,
+   onCreateLogin,
+}) {
    const spocs = a.spocs || (a.spoc ? [a.spoc] : []);
 
    return (
@@ -52,7 +65,23 @@ function AgencyDetail({ a, aa = [], vc = [], reqs = [], review = false }) {
             <Field label="License expiry" value={a.licenseExpiry} />
             <Field label="Agreement date" value={a.agreementDate} />
             <Field label="Agreement expiry" value={a.agreementExpiry} />
-            <Field label="Login email" value={a.loginEmail} />
+            <div>
+               <p className="text-xs text-slate-500">Login email</p>
+               {a.loginEmail ? (
+                  <p className="text-sm font-medium">{a.loginEmail}</p>
+               ) : (
+                  !review &&
+                  onCreateLogin && (
+                     <button
+                        type="button"
+                        onClick={() => onCreateLogin(a)}
+                        className="mt-0.5 text-xs font-medium text-indigo-600 hover:underline"
+                     >
+                        + Create & send login
+                     </button>
+                  )
+               )}
+            </div>
          </div>
          <Field label="Address" value={a.address} />
 
@@ -185,7 +214,11 @@ export default function Agencies() {
             where("type", "in", ["agency", "vendor"]),
          ),
       );
-      setAgencies(a.docs.map((d) => ({ id: d.id, ...d.data() })));
+      setAgencies(
+         a.docs
+            .map((d) => ({ id: d.id, ...d.data() }))
+            .sort((x, y) => (x.name || "").localeCompare(y.name || "")),
+      );
       const i = await getDocs(collection(db, "invites"));
       setInvites(
          i.docs
@@ -196,6 +229,7 @@ export default function Agencies() {
             ),
       );
    }
+
    useEffect(() => {
       if (profile?.role === "staffing") loadAll();
    }, [profile]);
@@ -215,6 +249,38 @@ export default function Agencies() {
          }),
       ).then((x) => setAssigns(x.flat()));
    }, [ready, reqs]);
+
+   async function quickCreateLogin(agency) {
+      const email = window.prompt(
+         `Enter login email for ${agency.name} (a set-password link will be emailed):`,
+         agency.loginEmail || "",
+      );
+      if (!email) return;
+      const clean = email.trim().toLowerCase();
+      if (!isEmail(clean)) {
+         window.alert("Enter a valid email address.");
+         return;
+      }
+      setMsg("");
+      try {
+         const tempPw = crypto.randomUUID().slice(0, 10) + "Aa1";
+         await createAgencyLogin(agency.id, clean, tempPw);
+         await updateDoc(doc(db, "companies", agency.id), {
+            loginEmail: clean,
+         });
+         await sendPasswordResetEmail(auth, clean);
+         setMsg(
+            `Login created for ${agency.name}. A "set your password" email was sent to ${clean}.`,
+         );
+         loadAll();
+      } catch (err) {
+         const errText =
+            err.code === "auth/email-already-in-use"
+               ? `The email ${clean} already has a login.`
+               : err.message.replace("Firebase: ", "");
+         window.alert("Could not create login: " + errText);
+      }
+   }
 
    async function createInvite(e) {
       e.preventDefault();
@@ -347,10 +413,19 @@ export default function Agencies() {
    return (
       <AppShell
          user={user}
+         profile={profile}
          title="Agencies"
-         subtitle="Onboard agencies and manage approved ones"
+         subtitle="Manage approved V2 agencies, issue portal logins, and onboard new agencies"
+         actions={
+            <button
+               className={btnGhost}
+               onClick={() => exportAgenciesExcel(agencies, assigns, cands)}
+            >
+               ⬇ Export Excel
+            </button>
+         }
       >
-         <div className="flex gap-2">
+         <div className="flex flex-wrap gap-2">
             <button className={tabCls("list")} onClick={() => setTab("list")}>
                Agency list ({agencies.length})
             </button>
@@ -376,7 +451,7 @@ export default function Agencies() {
                   <thead className="bg-slate-50 text-left text-xs uppercase tracking-wide text-slate-500">
                      <tr>
                         <th className="px-5 py-3">Agency</th>
-                        <th>Status</th>
+                        <th>Portal Login</th>
                         <th>License no.</th>
                         <th>Agreement</th>
                         <th className="text-center">Invited</th>
@@ -384,6 +459,7 @@ export default function Agencies() {
                         <th className="text-center">Denied</th>
                         <th className="text-center">Pending</th>
                         <th className="text-center">Submitted</th>
+                        <th className="text-center">Paperworks</th>
                         <th className="text-center">Joined</th>
                         <th className="text-center">Join rate</th>
                      </tr>
@@ -391,12 +467,18 @@ export default function Agencies() {
                   <tbody>
                      {agencies.map((v) => {
                         const aa = assigns.filter((x) => x.agencyId === v.id);
-                        const vc = cands.filter((c) => c.agencyId === v.id);
+                        const vc = cands.filter(
+                           (c) =>
+                              c.sourceType !== "internal" &&
+                              c.agencyId === v.id,
+                        );
+                        const paperworks = vc.filter((c) =>
+                           STATUS_GROUPS.paperworks.includes(c.status),
+                        ).length;
                         const joined = countBy(vc, "Joined");
                         return (
-                           <>
+                           <Fragment key={v.id}>
                               <tr
-                                 key={v.id}
                                  className="cursor-pointer border-t border-slate-100 hover:bg-slate-50"
                                  onClick={() =>
                                     setOpen(open === v.id ? null : v.id)
@@ -408,8 +490,20 @@ export default function Agencies() {
                                        {v.id}
                                     </p>
                                  </td>
-                                 <td>
-                                    <Badge>Approved</Badge>
+                                 <td onClick={(e) => e.stopPropagation()}>
+                                    {v.loginEmail ? (
+                                       <span className="text-xs text-emerald-700">
+                                          {v.loginEmail}
+                                       </span>
+                                    ) : (
+                                       <button
+                                          type="button"
+                                          onClick={() => quickCreateLogin(v)}
+                                          className="rounded border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-xs font-medium text-indigo-700 hover:bg-indigo-100"
+                                       >
+                                          Create login
+                                       </button>
+                                    )}
                                  </td>
                                  <td>{v.licenseNo || "-"}</td>
                                  <td>{v.agreementDate || "-"}</td>
@@ -433,31 +527,33 @@ export default function Agencies() {
                                     }
                                  </td>
                                  <td className="text-center">{vc.length}</td>
+                                 <td className="text-center">{paperworks}</td>
                                  <td className="text-center">{joined}</td>
                                  <td className="text-center">
                                     {pct(joined, vc.length)}
                                  </td>
                               </tr>
                               {open === v.id && (
-                                 <tr key={v.id + "-d"}>
-                                    <td colSpan={11} className="p-0">
+                                 <tr>
+                                    <td colSpan={12} className="p-0">
                                        <AgencyDetail
                                           a={v}
                                           aa={aa}
                                           vc={vc}
                                           reqs={reqs}
+                                          onCreateLogin={quickCreateLogin}
                                        />
                                     </td>
                                  </tr>
                               )}
-                           </>
+                           </Fragment>
                         );
                      })}
                   </tbody>
                </table>
                {agencies.length === 0 && (
                   <p className="p-8 text-center text-sm text-slate-500">
-                     No agencies yet.
+                     No agencies yet. Run V2 Master Seed in /admin/seed.
                   </p>
                )}
             </Card>
@@ -513,11 +609,8 @@ export default function Agencies() {
                      </thead>
                      <tbody>
                         {invites.map((inv) => (
-                           <>
-                              <tr
-                                 key={inv.id}
-                                 className="border-t border-slate-100"
-                              >
+                           <Fragment key={inv.id}>
+                              <tr className="border-t border-slate-100">
                                  <td className="px-5 py-3 font-medium">
                                     {inv.agencyName}
                                  </td>
@@ -560,7 +653,7 @@ export default function Agencies() {
                                  </td>
                               </tr>
                               {openInv === inv.id && inv.form && (
-                                 <tr key={inv.id + "-r"}>
+                                 <tr>
                                     <td colSpan={5} className="p-0">
                                        <AgencyDetail
                                           a={{
@@ -626,7 +719,7 @@ export default function Agencies() {
                                     </td>
                                  </tr>
                               )}
-                           </>
+                           </Fragment>
                         ))}
                      </tbody>
                   </table>

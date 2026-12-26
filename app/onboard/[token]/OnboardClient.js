@@ -27,7 +27,7 @@ const Shell = ({ children }) => (
             <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-600 font-bold text-white">
                D
             </span>
-            DBK VMS · Agency onboarding
+            Axxon VMS · Agency onboarding
          </div>
          {children}
       </div>

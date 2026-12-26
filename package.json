@@ -1,23 +1,30 @@
 {
-  "name": "vms-portal",
-  "version": "0.1.0",
-  "private": true,
-  "scripts": {
-    "dev": "next dev",
-    "build": "next build",
-    "start": "next start",
-    "lint": "eslint"
-  },
-  "dependencies": {
-    "firebase": "^13.4.0",
-    "next": "16.4.6",
-    "react": "19.3.0",
-    "react-dom": "19.3.0"
-  },
-  "devDependencies": {
-    "@tailwindcss/turbopack": "4.3.3",
-    "eslint": "^9",
-    "eslint-config-next": "16.4.6",
-    "tailwindcss": "4.3.3"
-  }
+   "name": "vms-portal",
+   "version": "0.1.0",
+   "private": true,
+   "scripts": {
+      "dev": "next dev",
+      "build": "next build",
+      "start": "next start",
+      "lint": "eslint",
+      "test": "vitest run",
+      "test:watch": "vitest",
+      "test:e2e": "playwright test",
+      "test:e2e:ui": "playwright test --ui"
+   },
+   "dependencies": {
+      "firebase": "^13.4.0",
+      "next": "16.4.6",
+      "react": "19.3.0",
+      "react-dom": "19.3.0",
+      "xlsx": "^0.18.5"
+   },
+   "devDependencies": {
+      "@playwright/test": "^1.66.1",
+      "@tailwindcss/turbopack": "4.3.3",
+      "eslint": "^9",
+      "eslint-config-next": "16.4.6",
+      "tailwindcss": "4.3.3",
+      "vitest": "^4.1.12"
+   }
 }

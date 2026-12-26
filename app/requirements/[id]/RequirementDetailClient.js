@@ -1,8 +1,5 @@
-//app/requirements/[id]/RequirementDetailClient.js
-
 "use client";
 import { useEffect, useState, use } from "react";
-// import { useParams } from "next/navigation";
 import AgencyAssign from "./AgencyAssign";
 import { ref as storageRef, uploadBytes } from "firebase/storage";
 import Link from "next/link";
@@ -20,7 +17,8 @@ import {
 import { db, storage } from "../../../lib/firebase";
 import { useUser } from "../../../lib/useUser";
 import { useData, countBy } from "../../../lib/useData";
-import { STATUSES } from "../../../lib/constants";
+import { STATUSES, STATUS_GROUPS } from "../../../lib/constants";
+import { exportCandidatesExcel } from "../../../lib/exportExcel";
 import AppShell from "../../components/AppShell";
 import {
    Card,
@@ -28,6 +26,7 @@ import {
    FullLoader,
    inputCls,
    btnPrimary,
+   btnGhost,
    Field,
    ic,
 } from "../../components/ui";
@@ -35,31 +34,35 @@ import {
    isEmail,
    isPhone,
    isName,
-   phoneKey,
+   isPassport,
+   passportKey,
    fileError,
 } from "../../../lib/validate";
 import { notify } from "../../../lib/notify";
 import CandidateCard from "./CandidateCard";
 
 export default function RequirementDetail({ params }) {
-   //    const { id } = useParams();
    const { id } = use(params);
    const { user, profile, loading } = useUser();
-   const { cands, ready, reload } = useData(profile);
+   const { cands, recruiters, agencies, ready, reload } = useData(profile);
    const [req, setReq] = useState(null);
    const [show, setShow] = useState(false);
-   const [form, setForm] = useState({ name: "", email: "", phone: "" });
+
+   const [form, setForm] = useState({
+      name: "",
+      passportNo: "",
+      email: "",
+      phone: "",
+      sourceType: "internal",
+      recruiterId: "",
+      agencyId: "",
+      initialStatus: STATUSES[0],
+   });
    const [resume, setResume] = useState(null);
    const [err, setErr] = useState("");
    const [busy, setBusy] = useState(false);
    const [cErrors, setCErrors] = useState({});
 
-   // useEffect(() => {
-   //    if (!profile) return;
-   //    getDoc(doc(db, "requirements", id)).then(
-   //       (r) => r.exists() && setReq({ id: r.id, ...r.data() }),
-   //    );
-   // }, [profile, id]);
    function loadReq() {
       getDoc(doc(db, "requirements", id)).then(
          (r) => r.exists() && setReq({ id: r.id, ...r.data() }),
@@ -68,6 +71,20 @@ export default function RequirementDetail({ params }) {
    useEffect(() => {
       if (profile) loadReq();
    }, [profile, id]);
+
+   // Set sensible defaults for Rajesh's submitter dropdowns
+   useEffect(() => {
+      if (!req || profile?.role !== "staffing") return;
+      setForm((prev) => ({
+         ...prev,
+         recruiterId:
+            prev.recruiterId ||
+            req.recruiterIds?.[0] ||
+            recruiters[0]?.id ||
+            "rajesh-bhupathi",
+         agencyId: prev.agencyId || req.agencyIds?.[0] || agencies[0]?.id || "",
+      }));
+   }, [req, profile, recruiters, agencies]);
 
    const [myAssign, setMyAssign] = useState(null);
    const [guide, setGuide] = useState("");
@@ -140,10 +157,38 @@ export default function RequirementDetail({ params }) {
       setGMsg("Saved ✓");
    }
 
+   if (loading || !ready || !req) return <FullLoader />;
+
+   const rc = cands.filter((c) => c.requirementId === id);
+   const isAgency = profile.role === "agency";
+   const isStaff = profile.role === "staffing";
+   const slots = req.slotsPerAgency || 3;
+
+   const agencyUsedCount = (agId) =>
+      rc.filter(
+         (c) =>
+            c.agencyId === agId &&
+            c.sourceType !== "internal" &&
+            ![
+               "Interview Rejected",
+               "Offer Declined",
+               "Backout / Dropped",
+            ].includes(c.status),
+      ).length;
+
+   const used = agencyUsedCount(profile.companyId);
+   const closed =
+      !!req.closingDate && new Date(req.closingDate + "T23:59:59") < new Date();
+   const notAccepted = isAgency && myAssign?.status !== "Accepted";
+   const blocked = isAgency && (notAccepted || used >= slots || closed);
+
    function validateCand() {
       const e = {};
       if (!isName(form.name))
          e.name = "Enter the candidate's full name (letters only).";
+      if (!isPassport(form.passportNo))
+         e.passportNo =
+            "Enter a valid Passport Number (6–15 alphanumeric characters).";
       if (!isEmail(form.email)) e.email = "Enter a valid email address.";
       if (!isPhone(form.phone))
          e.phone = "Enter a valid phone number (8 to 15 digits).";
@@ -151,6 +196,19 @@ export default function RequirementDetail({ params }) {
       else {
          const fe = fileError(resume);
          if (fe) e.resume = fe;
+      }
+
+      if (isStaff) {
+         if (form.sourceType === "internal" && !form.recruiterId) {
+            e.submitter = "Select an internal recruiter.";
+         }
+         if (form.sourceType === "agency") {
+            if (!form.agencyId) {
+               e.submitter = "Select an agency.";
+            } else if (agencyUsedCount(form.agencyId) >= slots) {
+               e.submitter = `This agency has reached all ${slots} slots for this requirement.`;
+            }
+         }
       }
       return e;
    }
@@ -162,45 +220,89 @@ export default function RequirementDetail({ params }) {
       setCErrors(ve);
       setErr("");
       if (Object.keys(ve).length) return;
+
       setBusy(true);
       let step = "creating the candidate";
       try {
+         const pKey = passportKey(form.passportNo);
+         const isInternalSubmit = isStaff && form.sourceType === "internal";
+         const targetAgencyId = isAgency
+            ? profile.companyId
+            : isInternalSubmit
+              ? profile.companyId
+              : form.agencyId;
+
+         const submitterName = isAgency
+            ? myAssign?.agencyName || profile.companyId
+            : isInternalSubmit
+              ? recruiters.find((r) => r.id === form.recruiterId)?.name ||
+                form.recruiterId
+              : agencies.find((a) => a.id === form.agencyId)?.name ||
+                form.agencyId;
+
+         const initialStatus = isStaff ? form.initialStatus : STATUSES[0];
+         const nowIso = new Date().toISOString();
+
          const cref = doc(collection(db, "candidates"));
          const batch = writeBatch(db);
          batch.set(cref, {
             name: form.name.trim(),
+            passportNo: pKey,
             email: form.email.trim().toLowerCase(),
             phone: form.phone.trim(),
             requirementId: id,
+            clientId: req.clientId || "",
+            clientName: req.clientName || "",
+            collarType: req.collarType || req.category || "",
             companyId: req.companyId,
-            agencyId: profile.companyId,
-            status: STATUSES[0],
+            agencyId: targetAgencyId,
+            sourceType: isInternalSubmit ? "internal" : "agency",
+            recruiterId: isInternalSubmit ? form.recruiterId : "",
+            submitterName,
+            status: initialStatus,
+            statusHistory: [
+               {
+                  from: null,
+                  to: initialStatus,
+                  at: nowIso,
+                  by: user.email,
+                  note: "Candidate submitted",
+               },
+            ],
             createdBy: user.email,
             createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+            statusUpdatedAt: serverTimestamp(),
          });
-         // one record per (requirement, phone): a duplicate makes the whole batch fail
-         batch.set(doc(db, "dedupe", `${id}_${phoneKey(form.phone)}`), {
+
+         // One record per (requirement, passportNo): duplicate makes whole batch fail
+         batch.set(doc(db, "dedupe", `${id}_${pKey}`), {
             requirementId: id,
-            agencyId: profile.companyId,
+            passportNo: pKey,
+            agencyId: targetAgencyId,
             createdAt: serverTimestamp(),
          });
+
          try {
             await batch.commit();
          } catch (e3) {
             if (e3.code === "permission-denied") throw new Error("DUPLICATE");
             throw e3;
          }
+
          step = "saving the status history";
          await addDoc(collection(db, "candidates", cref.id, "updates"), {
             from: null,
-            to: STATUSES[0],
-            note: "Candidate submitted",
+            to: initialStatus,
+            note: `Submitted (${submitterName})`,
             by: user.email,
             at: serverTimestamp(),
          });
+
          step = "uploading the resume";
-         const path = `bgv/${profile.companyId}/${cref.id}/resume`;
+         const path = `bgv/${targetAgencyId}/${cref.id}/resume`;
          await uploadBytes(storageRef(storage, path), resume);
+
          step = "saving the resume record";
          await setDoc(doc(db, "candidates", cref.id, "documents", "resume"), {
             docType: "Resume",
@@ -209,14 +311,31 @@ export default function RequirementDetail({ params }) {
             by: user.email,
             at: serverTimestamp(),
          });
-         if (profile.role === "agency")
+
+         if (isAgency) {
             notify(
                req.companyId,
                "New candidate submitted",
-               `${form.name.trim()} for "${req.title}" by ${myAssign?.agencyName || profile.companyId}`,
+               `${form.name.trim()} (${pKey}) for "${req.title}" by ${submitterName}`,
                `/requirements/${id}`,
             );
-         setForm({ name: "", email: "", phone: "" });
+         } else if (!isInternalSubmit && targetAgencyId !== req.companyId) {
+            notify(
+               targetAgencyId,
+               "Candidate logged for your agency",
+               `${form.name.trim()} (${pKey}) added to "${req.title}" by Axxon.`,
+               `/requirements/${id}`,
+            );
+         }
+
+         setForm((prev) => ({
+            ...prev,
+            name: "",
+            passportNo: "",
+            email: "",
+            phone: "",
+            initialStatus: STATUSES[0],
+         }));
          setResume(null);
          setCErrors({});
          setShow(false);
@@ -224,7 +343,8 @@ export default function RequirementDetail({ params }) {
       } catch (e2) {
          if (e2.message === "DUPLICATE") {
             setCErrors({
-               phone: "A candidate with this phone number was already submitted for this requirement.",
+               passportNo:
+                  "A candidate with this Passport Number was already submitted for this requirement.",
             });
          } else {
             console.error("Failed while " + step, e2);
@@ -236,40 +356,54 @@ export default function RequirementDetail({ params }) {
       setBusy(false);
    }
 
-   if (loading || !ready || !req) return <FullLoader />;
-   const rc = cands.filter((c) => c.requirementId === id);
-   const isAgency = profile.role === "agency";
-   const slots = req.slotsPerAgency || 3;
-   const used = rc.filter(
-      (c) => c.agencyId === profile.companyId && c.status !== "Rejected",
-   ).length;
-   const closed =
-      !!req.closingDate && new Date(req.closingDate + "T23:59:59") < new Date();
-   const notAccepted = isAgency && myAssign?.status !== "Accepted";
-   const blocked = isAgency && (notAccepted || used >= slots || closed);
-
+   const collar = req.collarType || req.category || "-";
    const stats = [
       ["Openings", req.openings],
       ["Submitted", rc.length],
-      ["Shortlisted", countBy(rc, "Shortlisted")],
-      ["Interview", countBy(rc, "Interview")],
-      ["Offered", countBy(rc, "Offered")],
+      [
+         "Interviews",
+         rc.filter((c) => STATUS_GROUPS.interviews.includes(c.status)).length,
+      ],
+      [
+         "Paperworks",
+         rc.filter((c) => STATUS_GROUPS.paperworks.includes(c.status)).length,
+      ],
+      [
+         "Onboarding",
+         rc.filter(
+            (c) =>
+               STATUS_GROUPS.offerNotice.includes(c.status) ||
+               STATUS_GROUPS.mobilization.includes(c.status),
+         ).length,
+      ],
       ["Joined", countBy(rc, "Joined")],
    ];
 
    return (
       <AppShell
          user={user}
+         profile={profile}
          title={req.title}
-         subtitle={`${req.category} · ${req.location || "No location"}`}
+         subtitle={`${req.clientName || "Axxon"} · ${collar} · ${req.location || "No location"}`}
          actions={
-            <>
-               <Link
-                  href="/requirements"
-                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm hover:bg-slate-50"
-               >
+            <div className="flex flex-wrap gap-2">
+               <Link href="/requirements" className={btnGhost}>
                   ← Back
                </Link>
+               <button
+                  className={btnGhost}
+                  onClick={() =>
+                     exportCandidatesExcel(
+                        rc,
+                        [req],
+                        agencies,
+                        recruiters,
+                        `Req_${req.title.replace(/\s+/g, "_")}`,
+                     )
+                  }
+               >
+                  ⬇ Export Excel
+               </button>
                <button
                   className={btnPrimary}
                   disabled={blocked}
@@ -285,7 +419,7 @@ export default function RequirementDetail({ params }) {
                            ? "Slots full"
                            : "+ Submit candidate"}
                </button>
-            </>
+            </div>
          }
       >
          <div className="grid grid-cols-3 gap-3 md:grid-cols-6">
@@ -297,9 +431,16 @@ export default function RequirementDetail({ params }) {
             ))}
          </div>
 
-         {/* Details card */}
          <Card className="space-y-4 p-5">
-            <div className="grid grid-cols-2 gap-4 text-sm md:grid-cols-5">
+            <div className="grid grid-cols-2 gap-4 text-sm md:grid-cols-6">
+               <div>
+                  <p className="text-xs text-slate-500">Client</p>
+                  <p className="font-medium">{req.clientName || "-"}</p>
+               </div>
+               <div>
+                  <p className="text-xs text-slate-500">Collar Type</p>
+                  <Badge>{collar}</Badge>
+               </div>
                <div>
                   <p className="text-xs text-slate-500">Commission</p>
                   <p className="font-medium">
@@ -313,10 +454,6 @@ export default function RequirementDetail({ params }) {
                <div>
                   <p className="text-xs text-slate-500">Expected start</p>
                   <p className="font-medium">{req.startDate || "-"}</p>
-               </div>
-               <div>
-                  <p className="text-xs text-slate-500">Positions</p>
-                  <p className="font-medium">{req.openings}</p>
                </div>
                <div>
                   <p className="text-xs text-slate-500">
@@ -335,12 +472,111 @@ export default function RequirementDetail({ params }) {
             </div>
          </Card>
 
-         {/* new submission section */}
          {show && !blocked && (
             <Card className="p-5">
-               <form onSubmit={addCandidate} noValidate className="space-y-3">
-                  <div className="grid gap-3 md:grid-cols-3">
-                     <Field label="Full name" error={cErrors.name}>
+               <form onSubmit={addCandidate} noValidate className="space-y-4">
+                  {isStaff && (
+                     <div className="grid gap-3 rounded-xl border border-indigo-100 bg-indigo-50/40 p-3 md:grid-cols-3">
+                        <Field label="Submitted By">
+                           <select
+                              className={inputCls}
+                              value={form.sourceType}
+                              onChange={(e) =>
+                                 setForm({
+                                    ...form,
+                                    sourceType: e.target.value,
+                                 })
+                              }
+                           >
+                              <option value="internal">
+                                 Internal Recruiter
+                              </option>
+                              <option value="agency">Agency</option>
+                           </select>
+                        </Field>
+
+                        {form.sourceType === "internal" ? (
+                           <Field
+                              label="Select Internal Recruiter"
+                              error={cErrors.submitter}
+                           >
+                              <select
+                                 className={ic(cErrors.submitter)}
+                                 value={form.recruiterId}
+                                 onChange={(e) =>
+                                    setForm({
+                                       ...form,
+                                       recruiterId: e.target.value,
+                                    })
+                                 }
+                              >
+                                 <option value="">
+                                    -- Choose recruiter --
+                                 </option>
+                                 {recruiters.map((r) => (
+                                    <option key={r.id} value={r.id}>
+                                       {r.name}
+                                       {(req.recruiterIds || []).includes(r.id)
+                                          ? " (Assigned)"
+                                          : ""}
+                                    </option>
+                                 ))}
+                              </select>
+                           </Field>
+                        ) : (
+                           <Field
+                              label="Select Agency (counts toward agency slots)"
+                              error={cErrors.submitter}
+                           >
+                              <select
+                                 className={ic(cErrors.submitter)}
+                                 value={form.agencyId}
+                                 onChange={(e) =>
+                                    setForm({
+                                       ...form,
+                                       agencyId: e.target.value,
+                                    })
+                                 }
+                              >
+                                 <option value="">-- Choose agency --</option>
+                                 {agencies.map((a) => {
+                                    const u = agencyUsedCount(a.id);
+                                    return (
+                                       <option key={a.id} value={a.id}>
+                                          {a.name} ({u}/{slots} slots)
+                                          {(req.agencyIds || []).includes(a.id)
+                                             ? " · Assigned"
+                                             : ""}
+                                       </option>
+                                    );
+                                 })}
+                              </select>
+                           </Field>
+                        )}
+
+                        <Field label="Initial Status">
+                           <select
+                              className={inputCls}
+                              value={form.initialStatus}
+                              onChange={(e) =>
+                                 setForm({
+                                    ...form,
+                                    initialStatus: e.target.value,
+                                 })
+                              }
+                           >
+                              {STATUSES.map((s) => (
+                                 <option key={s} value={s}>
+                                    {s}
+                                 </option>
+                              ))}
+                           </select>
+                        </Field>
+                     </div>
+                  )}
+
+                  <div className="grid gap-3 md:grid-cols-4">
+                     <Field label="Full name *" error={cErrors.name}>
                         <input
                            className={ic(cErrors.name)}
                            value={form.name}
@@ -349,7 +585,20 @@ export default function RequirementDetail({ params }) {
                            }
                         />
                      </Field>
-                     <Field label="Email" error={cErrors.email}>
+                     <Field
+                        label="Passport Number *"
+                        error={cErrors.passportNo}
+                     >
+                        <input
+                           className={ic(cErrors.passportNo)}
+                           placeholder="e.g. Z1234567"
+                           value={form.passportNo}
+                           onChange={(e) =>
+                              setForm({ ...form, passportNo: e.target.value })
+                           }
+                        />
+                     </Field>
+                     <Field label="Email *" error={cErrors.email}>
                         <input
                            className={ic(cErrors.email)}
                            type="email"
@@ -359,7 +608,7 @@ export default function RequirementDetail({ params }) {
                            }
                         />
                      </Field>
-                     <Field label="Phone" error={cErrors.phone}>
+                     <Field label="Phone *" error={cErrors.phone}>
                         <input
                            className={ic(cErrors.phone)}
                            type="tel"
@@ -373,7 +622,9 @@ export default function RequirementDetail({ params }) {
                   <Field error={cErrors.resume}>
                      <div className="flex flex-wrap items-center gap-3">
                         <label className="cursor-pointer rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm hover:bg-slate-50">
-                           {resume ? resume.name : "Attach resume (PDF / Word)"}
+                           {resume
+                              ? resume.name
+                              : "Attach resume (PDF / Word) *"}
                            <input
                               type="file"
                               className="hidden"
@@ -384,7 +635,7 @@ export default function RequirementDetail({ params }) {
                            />
                         </label>
                         <button className={btnPrimary} disabled={busy}>
-                           {busy ? "Submitting..." : "Submit"}
+                           {busy ? "Submitting..." : "Submit candidate"}
                         </button>
                      </div>
                   </Field>
@@ -466,11 +717,11 @@ export default function RequirementDetail({ params }) {
             <h2 className="font-semibold">
                {"Do's and don'ts for submission"}
             </h2>
-            {profile.role === "staffing" ? (
+            {isStaff ? (
                <>
                   <textarea
                      className={inputCls}
-                     rows={4}
+                     rows={3}
                      value={guide}
                      onChange={(e) => setGuide(e.target.value)}
                   />
@@ -494,8 +745,16 @@ export default function RequirementDetail({ params }) {
             )}
          </Card>
 
-         {profile.role === "staffing" && (
-            <AgencyAssign req={req} cands={rc} onChange={loadReq} />
+         {isStaff && (
+            <AgencyAssign
+               req={req}
+               recruiters={recruiters}
+               cands={rc}
+               onChange={() => {
+                  loadReq();
+                  reload();
+               }}
+            />
          )}
 
          <div className="space-y-3">

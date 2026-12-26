@@ -4,20 +4,25 @@ import { usePathname, useRouter } from "next/navigation";
 import { signOut } from "firebase/auth";
 import { auth } from "@/lib/firebase";
 import { initials } from "./ui";
-import { useUser } from "../../lib/useUser";
 import NotificationBell from "./NotificationBell";
 
 const NAV = [
    { href: "/dashboard", label: "Dashboard", icon: "▦" },
    { href: "/requirements", label: "Requirements", icon: "☰" },
-   { href: "/analytics", label: "Analytics", icon: "◔" },
+   { href: "/analytics", label: "Reports & Funnel", icon: "◔" },
 ];
 
-export default function AppShell({ user, title, subtitle, actions, children }) {
+export default function AppShell({
+   user,
+   profile,
+   title,
+   subtitle,
+   actions,
+   children,
+}) {
    const path = usePathname();
    const router = useRouter();
 
-   const { profile } = useUser();
    const nav =
       profile?.role === "staffing"
          ? [
@@ -40,7 +45,7 @@ export default function AppShell({ user, title, subtitle, actions, children }) {
                className="mb-8 flex items-center gap-2 px-2 pt-2 text-white"
             >
                <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-500 font-bold">
-                  D
+                  A
                </span>
                <span className="text-lg font-semibold">AXXON VMS</span>
             </Link>
@@ -61,7 +66,7 @@ export default function AppShell({ user, title, subtitle, actions, children }) {
                   );
                })}
             </nav>
-            <div className="mt-auto rounded-xl bg-slate-800 p-3">
+            <div className="mt-auto space-y-2 rounded-xl bg-slate-800 p-3">
                <div className="flex items-center gap-2">
                   <span className="flex h-8 w-8 items-center justify-center rounded-full bg-indigo-500 text-xs font-semibold text-white">
                      {initials(user?.email?.split("@")[0])}
@@ -70,7 +75,7 @@ export default function AppShell({ user, title, subtitle, actions, children }) {
                </div>
                <button
                   onClick={logout}
-                  className="mt-3 w-full rounded-lg border border-slate-600 py-1.5 text-xs hover:bg-slate-700"
+                  className="w-full rounded-lg border border-slate-600 py-1.5 text-xs hover:bg-slate-700"
                >
                   Log out
                </button>
@@ -78,8 +83,7 @@ export default function AppShell({ user, title, subtitle, actions, children }) {
          </aside>
 
          <div className="min-w-0 flex-1">
-            {/* mobile top nav */}
-            <div className="flex items-center gap-4 bg-slate-900 px-4 py-3 text-sm text-white md:hidden">
+            <div className="flex flex-wrap items-center gap-4 bg-slate-900 px-4 py-3 text-sm text-white md:hidden">
                <span className="font-semibold">AXXON VMS</span>
                {nav.map((n) => (
                   <Link key={n.href} href={n.href} className="text-slate-300">
@@ -103,10 +107,10 @@ export default function AppShell({ user, title, subtitle, actions, children }) {
                         </p>
                      )}
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                      {actions}
                      <NotificationBell profile={profile} />
-                  </div>{" "}
+                  </div>
                </div>
                {children}
             </main>

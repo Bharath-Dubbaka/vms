@@ -10,33 +10,59 @@ import {
 } from "firebase/firestore";
 import { ref, uploadBytes, getDownloadURL } from "firebase/storage";
 import { db, storage } from "../../../lib/firebase";
-import { DOC_TYPES, NEXT_STATUS } from "../../../lib/constants";
-import { fileError } from "../../../lib/validate";
+import {
+   DOC_TYPES,
+   NEXT_STATUS,
+   BGV_UNLOCKED_STATUSES,
+   REASON_REQUIRED_STATUSES,
+   STAGE_FIELDS,
+} from "../../../lib/constants";
+import { fileError, todayStr } from "../../../lib/validate";
 import { notify } from "../../../lib/notify";
 import {
    Card,
    Badge,
-   STATUS_STYLES,
    inputCls,
+   btnPrimary,
+   btnGhost,
    initials,
+   Field,
 } from "../../components/ui";
 
 const UPLOAD_TYPES = DOC_TYPES.filter((t) => t !== "Resume");
-const UNLOCKED = ["Shortlisted", "Interview", "Offered", "Joined"];
 
 export default function CandidateCard({ cand, user, profile, onChange }) {
    const [open, setOpen] = useState(false);
    const [history, setHistory] = useState([]);
    const [docs, setDocs] = useState([]);
-   const [note, setNote] = useState("");
+
+   // Status & stage-metadata transition form
+   const [targetStatus, setTargetStatus] = useState(cand.status);
+   const [editingStage, setEditingStage] = useState(false);
+   const [stageForm, setStageForm] = useState({
+      note: "",
+      interviewDate: cand.interviewDate || "",
+      interviewMode: cand.interviewMode || "Video",
+      expectedSalary: cand.expectedSalary || "",
+      offeredSalary: cand.offeredSalary || "",
+      expectedJoiningDate: cand.expectedJoiningDate || "",
+      visaRef: cand.visaRef || "",
+      ticketStatus: cand.ticketStatus || "",
+      travelDate: cand.travelDate || "",
+      pickupDetails: cand.pickupDetails || "",
+      joinedDate: cand.joinedDate || todayStr(),
+   });
+
    const [docType, setDocType] = useState(UPLOAD_TYPES[0]);
    const [msg, setMsg] = useState("");
    const [sErr, setSErr] = useState("");
+   const [savingStatus, setSavingStatus] = useState(false);
 
    const isStaff = profile.role === "staffing";
-   const canUpload = isStaff || UNLOCKED.includes(cand.status);
+   const canUpload = isStaff || BGV_UNLOCKED_STATUSES.includes(cand.status);
    const next = NEXT_STATUS[cand.status] || [];
    const link = `/requirements/${cand.requirementId}`;
+   const isInternal = cand.sourceType === "internal" || !!cand.recruiterId;
 
    async function loadDetails() {
       const h = await getDocs(collection(db, "candidates", cand.id, "updates"));
@@ -56,46 +82,138 @@ export default function CandidateCard({ cand, user, profile, onChange }) {
       setOpen(!open);
    }
 
-   async function changeStatus(to) {
-      if (to === cand.status) return;
+   function onSelectStatus(val) {
+      setTargetStatus(val);
       setSErr("");
-      if (!next.includes(to)) {
+      setEditingStage(val !== cand.status);
+   }
+
+   async function applyStatusUpdate(e) {
+      e.preventDefault();
+      setSErr("");
+      const to = targetStatus;
+      if (to !== cand.status && !next.includes(to)) {
          setSErr(
-            `A candidate can't move from ${cand.status} to ${to}. Next allowed: ${next.join(", ") || "none"}.`,
+            `Cannot move from ${cand.status} to ${to}. Allowed: ${next.join(", ") || "none"}.`,
          );
          return;
       }
-      if (to === "Rejected" && note.trim().length < 5) {
+
+      if (
+         REASON_REQUIRED_STATUSES.includes(to) &&
+         stageForm.note.trim().length < 5
+      ) {
          setSErr(
-            "Add a reason (at least 5 characters) in the note box before rejecting.",
+            "Add a reason (at least 5 characters) in the note box for this status.",
          );
          return;
       }
+
+      const cfg = STAGE_FIELDS[to];
+      if (
+         cfg?.required?.includes("interviewDate") &&
+         !stageForm.interviewDate
+      ) {
+         setSErr("Enter the interview date & time.");
+         return;
+      }
+      if (
+         cfg?.required?.includes("expectedJoiningDate") &&
+         !stageForm.expectedJoiningDate
+      ) {
+         setSErr("Enter the expected joining date.");
+         return;
+      }
+      if (cfg?.required?.includes("travelDate") && !stageForm.travelDate) {
+         setSErr("Enter the travel date.");
+         return;
+      }
+      if (
+         cfg?.required?.includes("pickupDetails") &&
+         stageForm.pickupDetails.trim().length < 3
+      ) {
+         setSErr("Enter pickup allocation details.");
+         return;
+      }
+
+      setSavingStatus(true);
       try {
-         await updateDoc(doc(db, "candidates", cand.id), { status: to });
-         await addDoc(collection(db, "candidates", cand.id, "updates"), {
+         const nowIso = new Date().toISOString();
+         const prevHist = Array.isArray(cand.statusHistory)
+            ? cand.statusHistory
+            : [];
+         const newEntry = {
             from: cand.status,
             to,
-            note: note.trim(),
+            at: nowIso,
             by: user.email,
-            at: serverTimestamp(),
-         });
-         if (cand.agencyId && cand.agencyId !== cand.companyId)
+            note: stageForm.note.trim(),
+         };
+
+         const patch = {
+            status: to,
+            updatedAt: serverTimestamp(),
+            statusUpdatedAt: serverTimestamp(),
+            lastNote: stageForm.note.trim() || cand.lastNote || "",
+            statusHistory:
+               to !== cand.status ? [...prevHist, newEntry] : prevHist,
+         };
+
+         if (stageForm.interviewDate)
+            patch.interviewDate = stageForm.interviewDate;
+         if (stageForm.interviewMode)
+            patch.interviewMode = stageForm.interviewMode;
+         if (stageForm.expectedSalary)
+            patch.expectedSalary = stageForm.expectedSalary.trim();
+         if (stageForm.offeredSalary)
+            patch.offeredSalary = stageForm.offeredSalary.trim();
+         if (stageForm.expectedJoiningDate)
+            patch.expectedJoiningDate = stageForm.expectedJoiningDate;
+         if (stageForm.visaRef) patch.visaRef = stageForm.visaRef.trim();
+         if (stageForm.ticketStatus)
+            patch.ticketStatus = stageForm.ticketStatus.trim();
+         if (stageForm.travelDate) patch.travelDate = stageForm.travelDate;
+         if (stageForm.pickupDetails)
+            patch.pickupDetails = stageForm.pickupDetails.trim();
+         if (to === "Joined")
+            patch.joinedDate = stageForm.joinedDate || todayStr();
+
+         await updateDoc(doc(db, "candidates", cand.id), patch);
+
+         if (to !== cand.status || stageForm.note.trim()) {
+            await addDoc(collection(db, "candidates", cand.id, "updates"), {
+               from: cand.status,
+               to,
+               note: stageForm.note.trim() || "Stage details updated",
+               by: user.email,
+               at: serverTimestamp(),
+            });
+         }
+
+         if (
+            !isInternal &&
+            cand.agencyId &&
+            cand.agencyId !== cand.companyId &&
+            to !== cand.status
+         ) {
             notify(
                cand.agencyId,
                `${cand.name}: ${cand.status} → ${to}`,
-               note.trim(),
+               stageForm.note.trim(),
                link,
             );
-         setNote("");
+         }
+
+         setStageForm((prev) => ({ ...prev, note: "" }));
+         setEditingStage(false);
          onChange();
          if (open) loadDetails();
-      } catch (e) {
+      } catch (err) {
          setSErr(
-            "Couldn't update the status: " +
-               e.message.replace("Firebase: ", ""),
+            "Couldn't update status: " + err.message.replace("Firebase: ", ""),
          );
       }
+      setSavingStatus(false);
    }
 
    async function upload(e) {
@@ -132,7 +250,7 @@ export default function CandidateCard({ cand, user, profile, onChange }) {
          setMsg(
             canUpload
                ? "Upload failed. Check the file type and size, then try again."
-               : "Documents can be uploaded after Axxon shortlists this candidate.",
+               : "BGV documents unlock once candidate moves to Interview requested or later.",
          );
       }
    }
@@ -141,6 +259,8 @@ export default function CandidateCard({ cand, user, profile, onChange }) {
       window.open(await getDownloadURL(ref(storage, path)), "_blank");
    }
 
+   const activeStageFields = STAGE_FIELDS[targetStatus]?.fields || [];
+
    return (
       <Card className="overflow-hidden">
          <div className="flex flex-wrap items-center gap-4 p-4">
@@ -148,52 +268,301 @@ export default function CandidateCard({ cand, user, profile, onChange }) {
                {initials(cand.name)}
             </span>
             <div className="min-w-0 flex-1">
-               <p className="font-medium">{cand.name}</p>
+               <div className="flex flex-wrap items-center gap-2">
+                  <p className="font-medium">{cand.name}</p>
+                  {cand.passportNo && (
+                     <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-mono text-slate-700">
+                        PP: {cand.passportNo}
+                     </span>
+                  )}
+                  <Badge>{isInternal ? "Internal" : "Agency"}</Badge>
+               </div>
                <p className="truncate text-sm text-slate-500">
                   {[cand.email, cand.phone].filter(Boolean).join(" · ") ||
                      "No contact details"}
                </p>
-               {isStaff && cand.agencyId && (
-                  <p className="text-xs text-slate-400">
-                     Submitted by {cand.agencyId}
-                  </p>
-               )}
+               <div className="mt-1 flex flex-wrap gap-3 text-xs text-slate-500">
+                  <span>
+                     By: <b>{cand.submitterName || cand.agencyId || "Axxon"}</b>
+                  </span>
+                  {cand.interviewDate && (
+                     <span>
+                        Interview: {cand.interviewDate.replace("T", " ")}
+                     </span>
+                  )}
+                  {cand.expectedJoiningDate && (
+                     <span>EJD: {cand.expectedJoiningDate}</span>
+                  )}
+                  {cand.travelDate && <span>Travel: {cand.travelDate}</span>}
+                  {cand.pickupDetails && (
+                     <span>Pickup: {cand.pickupDetails}</span>
+                  )}
+               </div>
             </div>
 
-            {isStaff && next.length > 0 && (
-               <input
-                  className={`${inputCls} w-full md:max-w-[220px]`}
-                  placeholder="Note (required to reject)"
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-               />
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+               {isStaff && next.length > 0 ? (
+                  <select
+                     value={targetStatus}
+                     onChange={(e) => onSelectStatus(e.target.value)}
+                     className={inputCls}
+                  >
+                     <option value={cand.status}>{cand.status}</option>
+                     {next.map((s) => (
+                        <option key={s} value={s}>
+                           Move → {s}
+                        </option>
+                     ))}
+                  </select>
+               ) : (
+                  <Badge>{cand.status}</Badge>
+               )}
 
-            {isStaff && next.length > 0 ? (
-               <select
-                  value={cand.status}
-                  onChange={(e) => changeStatus(e.target.value)}
-                  className={`rounded-full px-3 py-1.5 text-xs font-medium ring-1 ring-inset outline-none ${STATUS_STYLES[cand.status]}`}
+               {isStaff && (
+                  <button
+                     type="button"
+                     onClick={() => setEditingStage(!editingStage)}
+                     className="text-xs text-slate-600 hover:underline"
+                  >
+                     {editingStage ? "Close" : "Update stage/dates"}
+                  </button>
+               )}
+
+               <button
+                  type="button"
+                  onClick={toggle}
+                  className="text-sm text-indigo-600 hover:underline"
                >
-                  <option value={cand.status}>{cand.status}</option>
-                  {next.map((s) => (
-                     <option key={s} value={s}>
-                        {s}
-                     </option>
-                  ))}
-               </select>
-            ) : (
-               <Badge>{cand.status}</Badge>
-            )}
-
-            <button
-               onClick={toggle}
-               className="text-sm text-indigo-600 hover:underline"
-            >
-               {open ? "Hide" : "Details"}
-            </button>
+                  {open ? "Hide" : "Details"}
+               </button>
+            </div>
          </div>
-         {sErr && <p className="px-4 pb-3 text-sm text-rose-700">{sErr}</p>}
+
+         {/* Stage Update & Metadata Drawer */}
+         {isStaff && editingStage && (
+            <form
+               onSubmit={applyStatusUpdate}
+               className="space-y-3 border-t border-indigo-100 bg-indigo-50/40 px-5 py-4"
+            >
+               <div className="grid gap-3 md:grid-cols-3">
+                  <Field label="Target Status">
+                     <select
+                        className={inputCls}
+                        value={targetStatus}
+                        onChange={(e) => setTargetStatus(e.target.value)}
+                     >
+                        <option value={cand.status}>
+                           {cand.status} (Keep)
+                        </option>
+                        {next.map((s) => (
+                           <option key={s} value={s}>
+                              {s}
+                           </option>
+                        ))}
+                     </select>
+                  </Field>
+
+                  {activeStageFields.includes("interviewDate") && (
+                     <Field label="Interview Date & Time *">
+                        <input
+                           type="datetime-local"
+                           className={inputCls}
+                           value={stageForm.interviewDate}
+                           onChange={(e) =>
+                              setStageForm({
+                                 ...stageForm,
+                                 interviewDate: e.target.value,
+                              })
+                           }
+                        />
+                     </Field>
+                  )}
+
+                  {activeStageFields.includes("interviewMode") && (
+                     <Field label="Interview Mode">
+                        <select
+                           className={inputCls}
+                           value={stageForm.interviewMode}
+                           onChange={(e) =>
+                              setStageForm({
+                                 ...stageForm,
+                                 interviewMode: e.target.value,
+                              })
+                           }
+                        >
+                           <option>Video</option>
+                           <option>In-Person</option>
+                           <option>Phone</option>
+                        </select>
+                     </Field>
+                  )}
+
+                  {activeStageFields.includes("expectedSalary") && (
+                     <Field label="Salary Expectation / Confirmation">
+                        <input
+                           className={inputCls}
+                           placeholder="e.g. 8500 AED"
+                           value={stageForm.expectedSalary}
+                           onChange={(e) =>
+                              setStageForm({
+                                 ...stageForm,
+                                 expectedSalary: e.target.value,
+                              })
+                           }
+                        />
+                     </Field>
+                  )}
+
+                  {activeStageFields.includes("offeredSalary") && (
+                     <Field label="Offered Salary / Package">
+                        <input
+                           className={inputCls}
+                           placeholder="e.g. 9000 AED"
+                           value={stageForm.offeredSalary}
+                           onChange={(e) =>
+                              setStageForm({
+                                 ...stageForm,
+                                 offeredSalary: e.target.value,
+                              })
+                           }
+                        />
+                     </Field>
+                  )}
+
+                  {activeStageFields.includes("expectedJoiningDate") && (
+                     <Field label="Expected Joining Date *">
+                        <input
+                           type="date"
+                           className={inputCls}
+                           value={stageForm.expectedJoiningDate}
+                           onChange={(e) =>
+                              setStageForm({
+                                 ...stageForm,
+                                 expectedJoiningDate: e.target.value,
+                              })
+                           }
+                        />
+                     </Field>
+                  )}
+
+                  {activeStageFields.includes("visaRef") && (
+                     <Field label="Visa Application Ref / Status">
+                        <input
+                           className={inputCls}
+                           placeholder="e.g. Entry permit #..."
+                           value={stageForm.visaRef}
+                           onChange={(e) =>
+                              setStageForm({
+                                 ...stageForm,
+                                 visaRef: e.target.value,
+                              })
+                           }
+                        />
+                     </Field>
+                  )}
+
+                  {activeStageFields.includes("ticketStatus") && (
+                     <Field label="Ticket / Airline Info">
+                        <input
+                           className={inputCls}
+                           placeholder="e.g. Requested for 15th"
+                           value={stageForm.ticketStatus}
+                           onChange={(e) =>
+                              setStageForm({
+                                 ...stageForm,
+                                 ticketStatus: e.target.value,
+                              })
+                           }
+                        />
+                     </Field>
+                  )}
+
+                  {activeStageFields.includes("travelDate") && (
+                     <Field label="Travel Date *">
+                        <input
+                           type="date"
+                           className={inputCls}
+                           value={stageForm.travelDate}
+                           onChange={(e) =>
+                              setStageForm({
+                                 ...stageForm,
+                                 travelDate: e.target.value,
+                              })
+                           }
+                        />
+                     </Field>
+                  )}
+
+                  {activeStageFields.includes("pickupDetails") && (
+                     <Field label="Pickup Allocation Details *">
+                        <input
+                           className={inputCls}
+                           placeholder="Driver name, airport terminal, time..."
+                           value={stageForm.pickupDetails}
+                           onChange={(e) =>
+                              setStageForm({
+                                 ...stageForm,
+                                 pickupDetails: e.target.value,
+                              })
+                           }
+                        />
+                     </Field>
+                  )}
+
+                  {activeStageFields.includes("joinedDate") && (
+                     <Field label="Actual Joined Date">
+                        <input
+                           type="date"
+                           className={inputCls}
+                           value={stageForm.joinedDate}
+                           onChange={(e) =>
+                              setStageForm({
+                                 ...stageForm,
+                                 joinedDate: e.target.value,
+                              })
+                           }
+                        />
+                     </Field>
+                  )}
+
+                  <Field
+                     label={
+                        REASON_REQUIRED_STATUSES.includes(targetStatus)
+                           ? "Reason (required, min 5 chars) *"
+                           : "Note / Remarks"
+                     }
+                  >
+                     <input
+                        className={inputCls}
+                        placeholder="Add remarks..."
+                        value={stageForm.note}
+                        onChange={(e) =>
+                           setStageForm({ ...stageForm, note: e.target.value })
+                        }
+                     />
+                  </Field>
+               </div>
+
+               {sErr && <p className="text-sm text-rose-700">{sErr}</p>}
+
+               <div className="flex gap-2">
+                  <button className={btnPrimary} disabled={savingStatus}>
+                     {savingStatus ? "Saving..." : "Save Update"}
+                  </button>
+                  <button
+                     type="button"
+                     className={btnGhost}
+                     onClick={() => {
+                        setTargetStatus(cand.status);
+                        setEditingStage(false);
+                        setSErr("");
+                     }}
+                  >
+                     Cancel
+                  </button>
+               </div>
+            </form>
+         )}
 
          {open && (
             <div className="grid gap-6 border-t border-slate-100 bg-slate-50 p-5 md:grid-cols-2">
@@ -205,7 +574,7 @@ export default function CandidateCard({ cand, user, profile, onChange }) {
                      {history.map((h, i) => (
                         <li key={i} className="relative text-sm">
                            <span className="absolute -left-[22px] top-1.5 h-2.5 w-2.5 rounded-full bg-indigo-500" />
-                           <div className="flex items-center gap-2">
+                           <div className="flex flex-wrap items-center gap-2">
                               {h.from && (
                                  <>
                                     <Badge>{h.from}</Badge>
@@ -235,7 +604,7 @@ export default function CandidateCard({ cand, user, profile, onChange }) {
                   {canUpload ? (
                      <div className="flex gap-2">
                         <select
-                           className={`${inputCls} max-w-[160px]`}
+                           className={`${inputCls} max-w-[180px]`}
                            value={docType}
                            onChange={(e) => setDocType(e.target.value)}
                         >
@@ -255,8 +624,8 @@ export default function CandidateCard({ cand, user, profile, onChange }) {
                      </div>
                   ) : (
                      <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
-                        Other BGV documents can be uploaded once Axxon
-                        shortlists this candidate.
+                        BGV documents unlock once Axxon moves this candidate to
+                        &quot;Interview requested&quot; or later.
                      </p>
                   )}
                   {msg && <p className="mt-2 text-xs text-slate-600">{msg}</p>}
@@ -275,6 +644,7 @@ export default function CandidateCard({ cand, user, profile, onChange }) {
                               </p>
                            </div>
                            <button
+                              type="button"
                               onClick={() => view(d.path)}
                               className="text-indigo-600 hover:underline"
                            >

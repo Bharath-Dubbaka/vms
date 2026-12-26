@@ -12,26 +12,38 @@ import {
    serverTimestamp,
 } from "firebase/firestore";
 import { db } from "../../../lib/firebase";
-import { isOverdue } from "../../../lib/constants";
+import { isOverdue, FINAL_STATUSES } from "../../../lib/constants";
 import { notify, notifyMany } from "../../../lib/notify";
 import { todayStr } from "../../../lib/validate";
 import { Card, Badge, btnPrimary, btnGhost } from "../../components/ui";
 import AgencyPicker from "../../components/AgencyPicker";
+import RecruiterPicker from "../../components/RecruiterPicker";
 
-export default function AgencyAssign({ req, cands = [], onChange }) {
+export default function AgencyAssign({
+   req,
+   recruiters = [],
+   cands = [],
+   onChange,
+}) {
    const [agencies, setAgencies] = useState([]);
    const [assigns, setAssigns] = useState({});
-   const [draft, setDraft] = useState(req.agencyIds || []);
+   const [draftAg, setDraftAg] = useState(req.agencyIds || []);
+   const [draftRec, setDraftRec] = useState(req.recruiterIds || []);
    const [saving, setSaving] = useState(false);
    const [msg, setMsg] = useState("");
 
-   const cur = req.agencyIds || [];
-   const curKey = JSON.stringify(cur);
+   const curAg = req.agencyIds || [];
+   const curRec = req.recruiterIds || [];
+   const curAgKey = JSON.stringify(curAg);
+   const curRecKey = JSON.stringify(curRec);
 
-   // whenever the saved list changes, reset the draft to match
    useEffect(() => {
-      setDraft(cur);
-   }, [curKey]);
+      setDraftAg(curAg);
+   }, [curAgKey]);
+
+   useEffect(() => {
+      setDraftRec(curRec);
+   }, [curRecKey]);
 
    async function loadAssigns() {
       const s = await getDocs(
@@ -55,9 +67,17 @@ export default function AgencyAssign({ req, cands = [], onChange }) {
    }, [req.id]);
 
    const nameOf = (id) => agencies.find((a) => a.id === id)?.name || id;
-   const added = draft.filter((x) => !cur.includes(x));
-   const removed = cur.filter((x) => !draft.includes(x));
-   const changed = added.length > 0 || removed.length > 0;
+   const recNameOf = (id) => recruiters.find((r) => r.id === id)?.name || id;
+
+   const addedAg = draftAg.filter((x) => !curAg.includes(x));
+   const removedAg = curAg.filter((x) => !draftAg.includes(x));
+   const addedRec = draftRec.filter((x) => !curRec.includes(x));
+   const removedRec = curRec.filter((x) => !draftRec.includes(x));
+   const changed =
+      addedAg.length > 0 ||
+      removedAg.length > 0 ||
+      addedRec.length > 0 ||
+      removedRec.length > 0;
 
    const newAssign = (id) => ({
       status: "Invited",
@@ -68,8 +88,8 @@ export default function AgencyAssign({ req, cands = [], onChange }) {
 
    async function saveChanges() {
       setMsg("");
-      const blockedId = removed.find((id) =>
-         cands.some((c) => c.agencyId === id),
+      const blockedId = removedAg.find((id) =>
+         cands.some((c) => c.agencyId === id && c.sourceType !== "internal"),
       );
       if (blockedId) {
          setMsg(
@@ -77,41 +97,60 @@ export default function AgencyAssign({ req, cands = [], onChange }) {
          );
          return;
       }
+
       const lines = [];
-      if (added.length) lines.push(`Invite: ${added.map(nameOf).join(", ")}`);
-      if (removed.length)
+      if (addedAg.length)
+         lines.push(`Invite agencies: ${addedAg.map(nameOf).join(", ")}`);
+      if (removedAg.length)
          lines.push(
-            `Remove: ${removed.map((id) => `${nameOf(id)} (${assigns[id]?.status || "no response"})`).join(", ")}. Their invitation and response will be deleted.`,
+            `Remove agencies: ${removedAg.map((id) => `${nameOf(id)} (${assigns[id]?.status || "no response"})`).join(", ")}`,
          );
+      if (addedRec.length)
+         lines.push(
+            `Assign internal recruiters: ${addedRec.map(recNameOf).join(", ")}`,
+         );
+      if (removedRec.length)
+         lines.push(
+            `Unassign internal recruiters: ${removedRec.map(recNameOf).join(", ")}`,
+         );
+
       if (!window.confirm(lines.join("\n\n") + "\n\nSave these changes?"))
          return;
 
       setSaving(true);
       try {
          const b = writeBatch(db);
-         b.update(doc(db, "requirements", req.id), { agencyIds: draft });
-         added.forEach((id) =>
+         b.update(doc(db, "requirements", req.id), {
+            agencyIds: draftAg,
+            recruiterIds: draftRec,
+         });
+         addedAg.forEach((id) =>
             b.set(
                doc(db, "requirements", req.id, "assignments", id),
                newAssign(id),
             ),
          );
-         removed.forEach((id) =>
+         removedAg.forEach((id) =>
             b.delete(doc(db, "requirements", req.id, "assignments", id)),
          );
          await b.commit();
-         notifyMany(
-            added,
-            "New requirement invitation",
-            `${req.title}. Respond by ${req.inviteDeadline || "the deadline"}.`,
-            `/requirements/${req.id}`,
-         );
-         notifyMany(
-            removed,
-            "Requirement withdrawn",
-            `${req.title} is no longer assigned to you.`,
-            "/dashboard",
-         );
+
+         if (addedAg.length) {
+            notifyMany(
+               addedAg,
+               "New requirement invitation",
+               `${req.title}. Respond by ${req.inviteDeadline || "the deadline"}.`,
+               `/requirements/${req.id}`,
+            );
+         }
+         if (removedAg.length) {
+            notifyMany(
+               removedAg,
+               "Requirement withdrawn",
+               `${req.title} is no longer assigned to you.`,
+               "/dashboard",
+            );
+         }
          await loadAssigns();
          onChange();
       } catch (e) {
@@ -165,31 +204,65 @@ export default function AgencyAssign({ req, cands = [], onChange }) {
 
    const slots = req.slotsPerAgency || 3;
    const used = (id) =>
-      cands.filter((c) => c.agencyId === id && c.status !== "Rejected").length;
+      cands.filter(
+         (c) =>
+            c.agencyId === id &&
+            c.sourceType !== "internal" &&
+            ![
+               "Interview Rejected",
+               "Offer Declined",
+               "Backout / Dropped",
+            ].includes(c.status),
+      ).length;
 
    return (
-      <Card className="space-y-3 p-5">
-         <h2 className="font-semibold">Assigned agencies</h2>
+      <Card className="space-y-4 p-5">
+         <h2 className="font-semibold">
+            Assigned Agencies & Internal Recruiters
+         </h2>
 
-         <div className="max-w-sm">
-            <AgencyPicker
-               agencies={agencies}
-               value={draft}
-               onChange={setDraft}
-            />
+         <div className="grid gap-4 md:grid-cols-2">
+            <div>
+               <p className="mb-1 text-xs font-medium text-slate-600">
+                  Agencies
+               </p>
+               <AgencyPicker
+                  agencies={agencies}
+                  value={draftAg}
+                  onChange={setDraftAg}
+               />
+            </div>
+            <div>
+               <p className="mb-1 text-xs font-medium text-slate-600">
+                  Internal Recruiters
+               </p>
+               <RecruiterPicker
+                  recruiters={recruiters}
+                  value={draftRec}
+                  onChange={setDraftRec}
+               />
+            </div>
          </div>
 
          {changed && (
             <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm">
                <p className="font-medium text-amber-900">Unsaved changes</p>
-               {added.length > 0 && (
+               {addedAg.length > 0 && (
                   <p>
-                     Will invite: <b>{added.map(nameOf).join(", ")}</b>
+                     Will invite agencies:{" "}
+                     <b>{addedAg.map(nameOf).join(", ")}</b>
                   </p>
                )}
-               {removed.length > 0 && (
+               {removedAg.length > 0 && (
                   <p>
-                     Will remove: <b>{removed.map(nameOf).join(", ")}</b>
+                     Will remove agencies:{" "}
+                     <b>{removedAg.map(nameOf).join(", ")}</b>
+                  </p>
+               )}
+               {(addedRec.length > 0 || removedRec.length > 0) && (
+                  <p>
+                     Internal recruiters updated:{" "}
+                     <b>{draftRec.map(recNameOf).join(", ") || "None"}</b>
                   </p>
                )}
                <div className="flex gap-2">
@@ -204,7 +277,8 @@ export default function AgencyAssign({ req, cands = [], onChange }) {
                      className={btnGhost}
                      disabled={saving}
                      onClick={() => {
-                        setDraft(cur);
+                        setDraftAg(curAg);
+                        setDraftRec(curRec);
                         setMsg("");
                      }}
                   >
@@ -219,7 +293,7 @@ export default function AgencyAssign({ req, cands = [], onChange }) {
             </p>
          )}
 
-         {cur.length > 0 && (
+         {curAg.length > 0 && (
             <table className="w-full text-sm">
                <thead className="text-left text-xs uppercase text-slate-500">
                   <tr>
@@ -231,7 +305,7 @@ export default function AgencyAssign({ req, cands = [], onChange }) {
                   </tr>
                </thead>
                <tbody className="divide-y divide-slate-100">
-                  {cur.map((id) => {
+                  {curAg.map((id) => {
                      const a = assigns[id];
                      return (
                         <tr key={id}>
